@@ -1,0 +1,15 @@
+# Node dependencies and logs
+node_modules/
+npm-debug.log*
+pnpm-debug.log*
+
+# Local profile / test artefacts
+.DS_Store
+Thumbs.db
+*.local
+coverage/
+*.tgz
+
+# Editor folders
+.vscode/
+.idea/

@@ -1,0 +1,51 @@
+{
+  "name": "dsh-wedding-studio",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "A DSH right-sidebar wedding-photo workbench: two real-photo references plus shot size, camera, outfit, lighting and prompt, generated through a domestic image model (Volcengine Ark Seedream or an OpenAI-compatible channel).",
+  "license": "MIT",
+  "author": "looeiy",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "image-generation",
+    "seedream",
+    "wedding"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "providers.js",
+    "prompt.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "README.en.md",
+    "docs"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "engines": {
+      "dsh": ">=0.2.2-rc.5 <0.3.0"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

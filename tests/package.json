@@ -1,0 +1,15 @@
+{
+  "name": "dsh-wedding-studio-tests",
+  "private": true,
+  "type": "module",
+  "description": "Development-only test harness for dsh-wedding-studio; not part of the plugin bundle.",
+  "scripts": {
+    "test:host": "node host.test.mjs",
+    "test:ui": "node ui.test.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^24.1.3",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
+}
