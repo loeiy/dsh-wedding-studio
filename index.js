@@ -45,6 +45,19 @@ class HttpError extends Error {
 const DSH_HOME = process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh');
 const STORE_DIR = path.join(DSH_HOME, 'wedding-studio', 'images');
 
+/**
+ * Serialize every store mutation (save+prune, favorite, delete, clear) plus
+ * history reads through one promise queue. The plugin is a profile-wide
+ * service, so two browser tabs or a double-submit could otherwise interleave a
+ * favorite write with a prune unlink and leave a metadata/JSON mismatch.
+ */
+let storeQueue = Promise.resolve();
+function withStoreLock(task) {
+  const run = storeQueue.then(task, task);
+  storeQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
 /** Image media types accepted from providers, with their file extensions. */
 const MEDIA_EXTENSIONS = {
   'image/png': 'png',
@@ -256,10 +269,11 @@ async function readHistory() {
  * even when they are older than the newest MAX_HISTORY records; the store can
  * therefore exceed the limit by the number of protected records, but a
  * favorite or a base image used by a newer result never disappears.
+ *
+ * Runs inside `withStoreLock()` and returns the records that were kept.
  */
 async function pruneHistory() {
   const items = await readHistory();
-  if (items.length <= MAX_HISTORY) return;
   const known = new Set(items.map(meta => meta.id));
   const keep = new Set(items.slice(0, MAX_HISTORY).map(meta => meta.id));
   let changed = true;
@@ -278,12 +292,45 @@ async function pruneHistory() {
   for (const meta of items) {
     if (meta.favorite === true) keep.add(meta.id);
   }
+  const kept = [];
   for (const meta of items) {
-    if (keep.has(meta.id)) continue;
+    if (keep.has(meta.id)) {
+      kept.push(meta);
+      continue;
+    }
     try {
       await deleteFilesFor(meta);
     } catch {
       // Pruning is best-effort; a failed unlink costs disk space only.
+    }
+  }
+  await sweepOrphans(kept);
+  return kept;
+}
+
+/**
+ * Delete files that no kept metadata record owns: orphan images left by a torn
+ * write, temp files left by an interrupted atomic rename, and metadata that no
+ * longer parses. Keeps the 60-record cap a real disk bound as well.
+ */
+async function sweepOrphans(kept) {
+  let names = [];
+  try {
+    names = await fs.readdir(STORE_DIR);
+  } catch {
+    return;
+  }
+  const expected = new Set();
+  for (const meta of kept) {
+    expected.add(`${meta.id}.json`);
+    expected.add(`${meta.id}.${MEDIA_EXTENSIONS[meta.mediaType] ?? 'png'}`);
+  }
+  for (const name of names) {
+    if (expected.has(name)) continue;
+    try {
+      await fs.rm(path.join(STORE_DIR, name), { force: true });
+    } catch {
+      // A file being written by another process is not this plugin's problem.
     }
   }
 }
@@ -499,8 +546,8 @@ export function apply(ctx) {
         try {
           // The store is bounded by pruneHistory(); favorites and records still
           // referenced by newer metadata may exceed the limit, so return all.
-          const items = (await readHistory()).map(publicItem);
-          return json(res, 200, { ok: true, items });
+          const items = await withStoreLock(() => readHistory());
+          return json(res, 200, { ok: true, items: items.map(publicItem) });
         } catch (error) {
           return fail(res, statusOf(error, 500), messageOf(error), extraOf(error));
         }
@@ -541,7 +588,7 @@ export function apply(ctx) {
           const body = await readJson(req);
           if (typeof body.id !== 'string' || !validId(body.id)) return fail(res, 400, '无效的图片 ID');
           if (typeof body.favorite !== 'boolean') return fail(res, 400, 'favorite 必须是布尔值');
-          const meta = await setFavorite(body.id, body.favorite);
+          const meta = await withStoreLock(() => setFavorite(body.id, body.favorite));
           if (meta === undefined) return fail(res, 404, '图片不存在或已被清空');
           return json(res, 200, { ok: true, item: publicItem(meta) });
         } catch (error) {
@@ -560,10 +607,10 @@ export function apply(ctx) {
           const body = await readJson(req);
           if (body.id !== undefined) {
             if (typeof body.id !== 'string' || !validId(body.id)) return fail(res, 400, '无效的图片 ID');
-            const removed = await deleteResult(body.id);
+            const removed = await withStoreLock(() => deleteResult(body.id));
             return json(res, 200, { ok: true, removed });
           }
-          await clearHistory();
+          await withStoreLock(() => clearHistory());
           return json(res, 200, { ok: true, removed: 'all' });
         } catch (error) {
           return fail(res, statusOf(error, 500), messageOf(error), extraOf(error));
@@ -662,7 +709,7 @@ export function apply(ctx) {
             throw error;
           }
           const elapsedMs = Date.now() - startedAt;
-          const record = await saveResult({
+          const record = await withStoreLock(() => saveResult({
             bytes: image.bytes,
             mediaType: image.mediaType,
             prompt,
@@ -678,7 +725,7 @@ export function apply(ctx) {
             suiteId,
             baseImageId,
             elapsedMs,
-          });
+          }));
           return json(res, 200, { ok: true, item: { ...publicItem(record), elapsedMs } });
         } catch (error) {
           if (controller.signal.aborted) {

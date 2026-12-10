@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.1
+
+安全与存储加固版本；UI 行为不变，仍适配 DSH `0.2.2-rc.5`（`engines.dsh` 不变）。
+
+### 结果 URL 下载：DNS 钉扎
+
+- 新增 `resolvePublicImageURL` / `createPinnedLookup`：先 HTTPS-only 解析并校验**所有** DNS 答案（含 IPv4-mapped / IPv4-compatible / NAT64 / 6to4 / IPv4 保留段等可绕回内网的写法），再把校验过的地址通过自定义 `lookup` 交给 `https.request`，连接阶段不再重新解析域名，消除 DNS rebinding 的 TOCTOU 窗口。
+- URL 下载改为原生 `https.request`：不跟随 3xx（直接按失败处理）、`content-length` 超限提前拒绝、流式读取 24 MiB 硬上限、content-type 与 magic bytes 复判、支持 `AbortSignal` 取消；IP 字面量地址直接连接，不设置 SNI/lookup。
+- `downloadImageBytes` 保留 `fetchFn` / `requestFn` 注入点仅用于单测；生产路径一律走 pinned HTTPS。
+
+### 存储：串行化与孤儿清理
+
+- 新增 `storeQueue` + `withStoreLock`：生成落盘 + 裁剪、收藏、单删、清空以及 `/history` 读取全部串行化，避免多标签页/并发请求下 favorite 与裁剪交错导致图片与元数据 JSON 不匹配。
+- 新增 `sweepOrphans`：每次落盘后清理孤儿图片、临时文件（`*.tmp`）与无法解析的元数据；保留集仍涵盖收藏与被引用的记录，磁盘占用回到真实上限。
+- 元数据继续使用临时文件 + rename 原子写入。
+
+### 测试与文档
+
+- `tests/unit.test.mjs` 新增 pinned lookup、pinned HTTPS 下载（钉扎地址、3xx 拒绝、content-length 超限、IP 字面量路径）等用例。
+- `tests/host.test.mjs` 新增孤儿/临时/损坏文件清理、4 路并发生成、并发「落盘 + 收藏」、413 请求体、收藏保留等用例。
+- README / README.en / ARCHITECTURE / PROVIDERS 同步：移除旧的「未做地址钉扎」残余风险说明，补充 store 队列与孤儿清理；版本号升级到 `0.3.1`。
+
 ## 0.3.0
 
 本版本仍面向 DSH `0.2.2-rc.5` 的 rc API 开发验证：`package.json` 顶层 `engines.dsh` 保持 `>=0.2.2-rc.5 <0.3.0`（0.3.0 起从无效的 `dsh.engines` 移到 DSH 实际读取的 `engines.dsh`），侧栏插槽与 Host 路由的适配方式未变。新增能力全部在插件内部：Host 仍是 9 个同源路由，浏览器负责多张请求的编排。
@@ -45,7 +67,7 @@
 
 - **重拍/重试补上统一校验**：`runPlan` 是所有生成入口（生成、重拍、重试剩余）的必经之路，先校验两张照片与授权勾选；页面刷新后照片不在时点「重拍」只提示「请先上传…」，不再因 `photos.groom` 为 `null` 抛异常，也不会绕过授权规则。
 - **保留策略保护收藏与引用**：历史裁剪默认只留最新 60 条，但收藏记录、以及仍被其他记录作为 `baseImageId` / `parentId` 引用的记录会额外保留；`/history` 返回全部实际保留项。底图已被删除时 Host 返回 `404 { code: 'missing_base' }`，浏览器自动清空底图并提示，而不是显示无法恢复的通用错误。
-- **结果 URL 守卫补全 IPv6 绕过面**：新增拒绝 IPv4-compatible（`::x`）、NAT64（`64:ff9b::/96`、`64:ff9b:1::/48`）、6to4（`2002::/16`）、`0100::/64`，以及 TEST-NET / 6to4 中继等 IPv4 保留段；文档同时注明「先校验后连接、未做地址钉扎」的 DNS rebinding TOCTOU 残余风险。
+- **结果 URL 守卫补全 IPv6 绕过面**：新增拒绝 IPv4-compatible（`::x`）、NAT64（`64:ff9b::/96`、`64:ff9b:1::/48`）、6to4（`2002::/16`）、`0100::/64`，以及 TEST-NET / 6to4 中继等 IPv4 保留段；文档同时注明「先校验后连接、未做地址钉扎」的 DNS rebinding TOCTOU 残余风险（0.3.1 已用 pinned lookup 消除）。
 - **请求体与上游响应上限**：请求体超过 32 MiB 返回 `413 { code: 'body_too_large' }` 而不是断开连接；上游 JSON 响应改为流式读取并限制 32 MiB，base64 分支同样检查 24 MiB 图片上限，避免恶意中转的超大 body 拖垮 Host。
 - **存储原子性**：元数据 JSON 改为临时文件 + rename 原子写入；裁剪逻辑按「先算保留集、再删」执行，避免收藏写入与裁剪交错导致半截文件。
 - **参数归一化修正**：无效选项 id 现在回退到 `/options.defaults`（之前回退到每组第一项，可能悄悄变成「全身 + 1K」）；画幅目录补上 Seedream 已有的 `3:2`，与像素表对齐。

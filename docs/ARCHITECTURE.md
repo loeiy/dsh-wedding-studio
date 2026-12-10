@@ -190,6 +190,7 @@ DSH profile (desktop)
 
 - 每个渠道一个凭据 ref：`WEDDING_STUDIO_SEEDREAM_API_KEY`、`WEDDING_STUDIO_COMPATIBLE_API_KEY`，通过 `ctx.credentials.set/resolve/describe/unset` 读写；Key 只在 Host 内存中短暂存在，不进浏览器、不写 localStorage、不写日志。
 - 结果存储：`$DSH_HOME/wedding-studio/images/`，图片 + 元数据 JSON；默认保留最新 60 条，保存后自动清理最旧记录（收藏与仍被引用的记录受保护，见上）。元数据用临时文件 + rename 原子写入，避免崩溃留下半截 JSON。
+- 所有会改存储的操作（生成落盘 + 裁剪、收藏、删除、清空）以及 `/history` 读取都经过同一个 `storeQueue` 串行化（`withStoreLock`），多标签页/并发请求不会出现 favorite 与裁剪交错而留下图片与 JSON 不匹配的记录；每次落盘后顺带清理孤儿图片、临时文件与无法解析的元数据（`sweepOrphans`）。
 - 历史与图片读取都要求已认证；`/image` 带 `cache-control: private, max-age=31536000, immutable` 与 `x-content-type-options: nosniff`，`/history` 与其余 JSON 路由为 `no-store`。
 - 清空是 `fs.rm(images, recursive)` 后重建目录；单张删除按元数据里的 `mediaType` 删图片和 JSON，再删元数据。
 
@@ -211,11 +212,11 @@ DSH profile (desktop)
 - **结果 URL 守卫**（`providers.js`）：上游若用 URL 返回图片，Host 下载前必须同时满足：
   - 仅 HTTPS，URL 里不能带用户名/密码；
   - 拒绝 `localhost` / `*.localhost` / `*.local` / `*.internal` / `*.home.arpa` 以及私有、回环、链路本地、保留、组播等地址（IPv4/IPv6 都判断；IPv6 还覆盖 IPv4-mapped、IPv4-compatible、NAT64（`64:ff9b::/96` 等）、6to4（`2002::/16`）与 `0100::/64`，避免通过转换前缀绕回内网 IPv4）；
-  - 域名必须能解析，且**所有** DNS 答案都是公网地址（任一答案私有即拒绝）；
-  - `fetch` 使用 `redirect: 'error'`，不跟随重定向；
+  - 域名必须能解析，且**所有** DNS 答案都是公网地址（任一答案私有即拒绝）；校验结果通过 `createPinnedLookup` 交给 `https.request` 的 `lookup` 选项，**连接阶段不会二次解析**，堵住 DNS rebinding；
+  - `https.request` 不跟随重定向（3xx 直接按失败处理）；
   - 响应 `content-type` 必须是图片（`application/octet-stream` 允许，再由 magic bytes 判定），下载过程中硬上限 24 MiB，空响应拒绝；
   - 用 magic bytes 复判实际类型（PNG / JPEG / WebP / GIF），防止伪造 content-type。
-  - 已知残余风险：DNS 校验与真正连接是两次独立解析，未把校验过的地址钉扎进连接，理论上存在 DNS rebinding 的 TOCTOU；本地个人使用场景风险很低，若部署在不可信网络环境请自行加一层出口限制。
+  - 单测通过注入 `requestFn` 验证「钉扎 lookup 被真正传给 `https.request`」、3xx 拒绝、content-length 超限拒绝与 IP 字面量路径；真实 TLS 连接由 Node 标准库完成。
 - 上游生成请求本身也使用 `redirect: 'error'`，避免被引导到第三方地址。
 - 本地结果未加密：同一台机器上能读取 `$DSH_HOME` 的进程可以读到图片；敏感场景请用「清空记录」。
 - 插件不做代理、不支持私有部署 / ComfyUI / 订阅登录 / 逆向网页接口；接口地址虽接受 http(s) 公网地址，但结果图下载只走 HTTPS，内网或需要代理才能访问的地址不会被绕过。
@@ -224,8 +225,8 @@ DSH profile (desktop)
 
 三个测试文件都不访问外网、不需要真实 Key、不调用真实生图 API：
 
-- `tests/host.test.mjs`：零依赖。用临时 `DSH_HOME` + mock 上游验证 9 个路由、鉴权、Key 保存/状态、`/options` 的能力与上限、`/prompt` 的底图提示词、完整生成请求体与落盘、底图作为参考图 3、历史排序与收藏、删除/清空、兼容渠道请求体、结果 URL 守卫（私有地址/HTTP 拒绝且不 fetch）、上游错误分类（auth / person 及 `retryProvider`）。
-- `tests/unit.test.mjs`：零依赖。验证像素表映射、参数归一化与补充要求清洗、提示词拼装（含底图指令、公开目录不泄漏提示词短语）、私有地址分类、结果 URL 守卫与下载守卫（类型、空响应、字节上限、octet-stream 嗅探）、错误码分类、参考图数量前置校验、magic bytes 嗅探。
+- `tests/host.test.mjs`：零依赖。用临时 `DSH_HOME` + mock 上游验证 9 个路由、鉴权、Key 保存/状态、`/options` 的能力与上限、`/prompt` 的底图提示词、完整生成请求体与落盘、底图作为参考图 3、历史排序与收藏、删除/清空、兼容渠道请求体、结果 URL 守卫（私有地址/HTTP 拒绝且不 fetch）、上游错误分类（auth / person 及 `retryProvider`）、孤儿/临时/损坏文件清理、并发落盘与「落盘 + 收藏」的串行化、413 请求体超限、保留策略保护收藏。
+- `tests/unit.test.mjs`：零依赖。验证像素表映射、参数归一化与补充要求清洗、提示词拼装（含底图指令、公开目录不泄漏提示词短语）、私有地址分类、结果 URL 守卫与下载守卫（类型、空响应、字节上限、octet-stream 嗅探）、pinned lookup 与 pinned HTTPS 下载（钉扎地址、3xx 拒绝、content-length 超限、IP 字面量路径）、错误码分类、参考图数量前置校验、base64 图片字节上限、magic bytes 嗅探。
 - `tests/ui.test.mjs`：jsdom + React 18（依赖装在 `tests/node_modules`，不参与打包）。加载 `client.js`、mock Host 路由，验证模块注册、初始渲染（首次使用引导、Seedream 像素提示）、上传预览、授权校验、两个渠道的 Key 保存、单张生成、多候选与拍摄组归属、套系（每个场景一张、共用 `suiteId`）、双模型对比（同参数两个渠道、共用 `shootId`）、继续编辑（`baseImageId` + `parentId` + 底图标记）、重拍追加进同一组、收藏与收藏筛选、参数预设保存/套用、试拍 1K / 成片 2K 档位覆盖、真人审核错误的「换渠道重试」、提示词预览、清空历史与输入框入口。UI 测试只验证逻辑与 DOM，真实主题配色、字体与窄宽度排版仍需在运行中的 DSH Web GUI 人工检查。
 
 根目录脚本：`npm run check`（四个源码文件 `node --check`）、`npm test`、`npm run test:unit`、`npm run test:ui`（先 `npm --prefix tests ci`）、`npm run test:all`。`.github/workflows/ci.yml` 在 `ubuntu-latest` / `windows-latest`、Node 22 上跑 check + host + unit，再装 `tests/` 依赖跑 UI 测试。

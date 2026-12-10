@@ -19,6 +19,7 @@
  * public domestic image APIs directly from the DSH Host.
  */
 import { lookup as dnsLookup } from 'node:dns/promises';
+import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 
 /** Default Volcengine Ark API base URL. */
@@ -321,18 +322,20 @@ export function isPrivateAddress(address) {
 }
 
 /**
- * Validate a provider result URL before downloading it.
+ * Validate a provider result URL and resolve the addresses that may be
+ * contacted for it.
  *
  * Domestic image services normally return `b64_json`, but some relays answer
  * with a URL. The Host must not follow an arbitrary URL: only HTTPS, no
  * credentials in the URL, no local/private hostnames, and every DNS answer
- * must be a public address (redirects are refused by the caller).
+ * must be a public address. The returned addresses are then pinned into the
+ * actual connection by `pinnedHttpsGet`, closing the DNS-rebinding window.
  *
  * @param {string} value - result URL from the provider envelope.
- * @param {(host: string, options: { all: boolean }) => Promise<Array<{ address: string }>>} [lookupFn]
- * @returns {Promise<URL>} parsed, validated URL.
+ * @param {(host: string, options: { all: boolean }) => Promise<Array<{ address: string, family?: number }>>} [lookupFn]
+ * @returns {Promise<{ url: URL, addresses: Array<{ address: string, family: number }> }>}
  */
-export async function assertPublicImageURL(value, lookupFn = dnsLookup) {
+export async function resolvePublicImageURL(value, lookupFn = dnsLookup) {
   let url;
   try {
     url = new URL(value);
@@ -349,9 +352,10 @@ export async function assertPublicImageURL(value, lookupFn = dnsLookup) {
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.home.arpa')) {
     throw new ProviderError('生图服务返回了本机/内网图片地址，已拒绝下载', { code: 'upstream' });
   }
-  if (isIP(host) !== 0) {
+  const literalFamily = isIP(host);
+  if (literalFamily !== 0) {
     if (isPrivateAddress(host)) throw new ProviderError('生图服务返回了内网图片地址，已拒绝下载', { code: 'upstream' });
-    return url;
+    return { url, addresses: [{ address: host, family: literalFamily }] };
   }
   let answers;
   try {
@@ -362,48 +366,201 @@ export async function assertPublicImageURL(value, lookupFn = dnsLookup) {
   if (!Array.isArray(answers) || answers.length === 0) {
     throw new ProviderError('图片地址域名解析失败，已拒绝下载', { code: 'network' });
   }
-  for (const answer of answers) {
-    if (isPrivateAddress(answer.address)) throw new ProviderError('图片地址解析到内网地址，已拒绝下载', { code: 'upstream' });
+  const addresses = answers.map(answer => {
+    const family = typeof answer?.family === 'number' && answer.family !== 0 ? answer.family : isIP(String(answer?.address ?? ''));
+    if (family === 0 || isPrivateAddress(String(answer?.address ?? ''))) {
+      throw new ProviderError('图片地址解析到内网地址，已拒绝下载', { code: 'upstream' });
+    }
+    return { address: String(answer.address), family };
+  });
+  return { url, addresses };
+}
+
+/**
+ * Validate a provider result URL before downloading it (address-only API kept
+ * for callers that do not need the resolved addresses).
+ *
+ * @param {string} value - result URL from the provider envelope.
+ * @param {Function} [lookupFn] - DNS resolver override.
+ * @returns {Promise<URL>} parsed, validated URL.
+ */
+export async function assertPublicImageURL(value, lookupFn = dnsLookup) {
+  return (await resolvePublicImageURL(value, lookupFn)).url;
+}
+
+/**
+ * Build a `lookup` function that only ever returns the addresses validated
+ * above, so `https.request` cannot re-resolve the hostname to something else.
+ *
+ * @param {Array<{ address: string, family: number }>} addresses
+ */
+export function createPinnedLookup(addresses) {
+  return (hostname, options, callback) => {
+    if (typeof options === 'function') {
+      callback = options;
+      options = {};
+    }
+    if (options !== null && typeof options === 'object' && options.all === true) {
+      callback(null, addresses.map(item => ({ address: item.address, family: item.family })));
+      return;
+    }
+    const first = addresses[0];
+    callback(null, first.address, first.family);
+  };
+}
+
+/** Keep the content-type / empty-body / magic-byte checks in one place. */
+function finalizeImage(bytes, contentTypeHeader) {
+  if (bytes.length === 0) throw new ProviderError('生图服务返回了空图片', { code: 'upstream' });
+  const headerType = typeof contentTypeHeader === 'string' && contentTypeHeader.length > 0 ? contentTypeHeader : null;
+  const contentType = mediaTypeOf(headerType);
+  if (headerType !== null && contentType === undefined && !/octet-stream/i.test(headerType)) {
+    throw new ProviderError('图片地址返回了非图片内容，已拒绝下载', { code: 'upstream' });
   }
-  return url;
+  const sniffed = sniffMediaType(bytes);
+  if (sniffed === undefined && contentType === undefined) {
+    throw new ProviderError('图片地址返回的内容不是有效图片', { code: 'upstream' });
+  }
+  return { bytes, mediaType: sniffed ?? contentType ?? 'image/png' };
+}
+
+/**
+ * HTTPS GET whose TCP connection is pinned to the already-validated addresses.
+ * No redirects are followed (3xx is a failure) and the body is capped.
+ *
+ * @param {URL} url - validated result URL.
+ * @param {Array<{ address: string, family: number }>} addresses - validated answers.
+ * @param {{ signal?: AbortSignal, maxBytes: number, requestFn?: Function }} options
+ */
+function pinnedHttpsGet(url, addresses, { signal, maxBytes, requestFn = httpsRequest }) {
+  return new Promise((resolve, reject) => {
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    const options = {
+      method: 'GET',
+      hostname: host,
+      port: url.port.length > 0 ? Number(url.port) : 443,
+      path: `${url.pathname}${url.search}`,
+      headers: { accept: 'image/*', 'user-agent': 'dsh-wedding-studio' },
+    };
+    if (isIP(host) === 0) {
+      options.lookup = createPinnedLookup(addresses);
+      options.servername = host;
+    }
+    let req;
+    let settled = false;
+    const onAbort = () => {
+      try { req?.destroy?.(); } catch { /* already gone */ }
+      settle(signal?.reason instanceof Error ? signal.reason : new Error('下载图片请求已取消'));
+    };
+    const cleanup = () => {
+      try { signal?.removeEventListener?.('abort', onAbort); } catch { /* no signal */ }
+    };
+    const settle = (error, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error !== undefined) reject(error);
+      else resolve(value);
+    };
+    const networkError = (error) => new ProviderError(
+      `下载生成图片失败：${error instanceof Error ? error.message : String(error)}`,
+      { code: 'network' },
+    );
+    try {
+      req = requestFn(options, (res) => {
+        const status = typeof res.statusCode === 'number' ? res.statusCode : 0;
+        const rawHeader = res.headers?.['content-type'];
+        const contentTypeHeader = Array.isArray(rawHeader) ? rawHeader[0] : (typeof rawHeader === 'string' ? rawHeader : null);
+        if (status < 200 || status >= 300) {
+          res.resume?.();
+          settle(new ProviderError(`下载生成图片失败（HTTP ${String(status)}）`, { code: 'upstream' }));
+          return;
+        }
+        const declared = Number(res.headers?.['content-length']);
+        if (Number.isFinite(declared) && declared > maxBytes) {
+          res.resume?.();
+          settle(new ProviderError(`图片响应超过 ${String(maxBytes)} 字节上限`, { code: 'upstream' }));
+          return;
+        }
+        const chunks = [];
+        let total = 0;
+        res.on('data', (chunk) => {
+          if (settled) return;
+          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total += buffer.length;
+          if (total > maxBytes) {
+            try { req?.destroy?.(); } catch { /* already gone */ }
+            settle(new ProviderError(`图片响应超过 ${String(maxBytes)} 字节上限`, { code: 'upstream' }));
+            return;
+          }
+          chunks.push(buffer);
+        });
+        res.on('end', () => {
+          if (settled) return;
+          settle(undefined, { bytes: Buffer.concat(chunks), contentTypeHeader });
+        });
+        res.on('error', (error) => settle(networkError(error)));
+      });
+    } catch (error) {
+      settle(networkError(error));
+      return;
+    }
+    req.on?.('error', (error) => {
+      if (signal?.aborted) onAbort();
+      else settle(networkError(error));
+    });
+    if (signal !== undefined) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    req.end?.();
+  });
 }
 
 /**
  * Download one result image from a provider URL under the guard above.
  *
+ * Production calls the pinned HTTPS request; `fetchFn`/`requestFn` injections
+ * exist for unit tests only.
+ *
  * @param {string} value - result URL.
- * @param {{ signal?: AbortSignal, maxBytes: number, lookupFn?: Function, fetchFn?: typeof fetch }} options
+ * @param {{ signal?: AbortSignal, maxBytes: number, lookupFn?: Function, fetchFn?: typeof fetch, requestFn?: Function }} options
  */
-export async function downloadImageBytes(value, { signal, maxBytes, lookupFn, fetchFn = fetch }) {
-  const url = await assertPublicImageURL(value, lookupFn);
-  let response;
+export async function downloadImageBytes(value, { signal, maxBytes, lookupFn, fetchFn, requestFn } = {}) {
+  const { url, addresses } = await resolvePublicImageURL(value, lookupFn);
+  if (typeof fetchFn === 'function') {
+    // Test-only path: a fetch-shaped stub cannot exercise connection pinning.
+    let response;
+    try {
+      response = await fetchFn(url, {
+        method: 'GET',
+        redirect: 'error',
+        signal,
+        headers: { accept: 'image/*' },
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new ProviderError(`下载生成图片失败：${error instanceof Error ? error.message : String(error)}`, { code: 'network' });
+    }
+    if (!response.ok) {
+      throw new ProviderError(`下载生成图片失败（HTTP ${String(response.status)}）`, { code: 'upstream' });
+    }
+    const headerType = response.headers.get('content-type');
+    const bytes = await readBoundedBytes(response, maxBytes);
+    return finalizeImage(bytes, headerType);
+  }
+  let result;
   try {
-    response = await fetchFn(url, {
-      method: 'GET',
-      redirect: 'error',
-      signal,
-      headers: { accept: 'image/*' },
-    });
+    result = await pinnedHttpsGet(url, addresses, { signal, maxBytes, requestFn });
   } catch (error) {
+    if (error instanceof ProviderError) throw error;
     if (signal?.aborted) throw error;
     throw new ProviderError(`下载生成图片失败：${error instanceof Error ? error.message : String(error)}`, { code: 'network' });
   }
-  if (!response.ok) {
-    throw new ProviderError(`下载生成图片失败（HTTP ${String(response.status)}）`, { code: 'upstream' });
-  }
-  const headerType = response.headers.get('content-type');
-  const contentType = mediaTypeOf(headerType);
-  if (headerType !== null && headerType.length > 0 && contentType === undefined && !/octet-stream/i.test(headerType)) {
-    throw new ProviderError('图片地址返回了非图片内容，已拒绝下载', { code: 'upstream' });
-  }
-  const bytes = await readBoundedBytes(response, maxBytes);
-  const sniffed = sniffMediaType(bytes);
-  const mediaType = sniffed ?? contentType ?? 'image/png';
-  if (bytes.length === 0) throw new ProviderError('生图服务返回了空图片', { code: 'upstream' });
-  if (sniffed === undefined && contentType === undefined) {
-    throw new ProviderError('图片地址返回的内容不是有效图片', { code: 'upstream' });
-  }
-  return { bytes, mediaType };
+  return finalizeImage(result.bytes, result.contentTypeHeader);
 }
 
 /** Download the first image byte payload from a provider result envelope. */

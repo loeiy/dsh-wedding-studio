@@ -4,8 +4,8 @@
 
 The default channel is **Volcengine Ark Seedream 5.5** (synchronous API, reference images sent as base64; the upstream API accepts up to 10 references, while this plugin sends 2–3 per request: groom, bride and an optional base image). A **SiliconFlow / OpenAI-compatible** channel (for example Qwen-Image-Edit, up to 3 references) is available as a fallback. Results are stored locally and survive reloads.
 
-- Tested with DSH `0.2.2-rc.5` (desktop / web profiles); the top-level `engines.dsh` declares `>=0.2.2-rc.5 <0.3.0`
-- Plugin version: `0.3.0`
+- Tested with DSH `0.2.2-rc.5` (desktop / web profiles); the top-level `engines.dsh` declares `>=0.2.2-rc.5 <0.3.0`; plugin version `0.3.1`.
+- Plugin version: `0.3.1`
 - Host routes + browser UI bundle, no third-party npm dependencies
 - License: MIT
 
@@ -77,7 +77,7 @@ The model field accepts manual input and the settings panel offers suggestions (
 
 - Reference photos and prompts are sent only to the image service you configure; the plugin sends no telemetry.
 - API keys are stored in the local DSH credential store. Results are stored unencrypted on this machine under `$DSH_HOME/wedding-studio/images/` (image + metadata JSON); the workbench can delete them.
-- When an upstream returns a result image URL (mostly on compatible channels), the Host downloads it only behind the guards: HTTPS only, no redirects, no credentials in the URL, all DNS answers public, image content type and a 24 MiB byte cap. Otherwise the download is refused with an error code.
+- When an upstream returns a result image URL (mostly on compatible channels), the Host downloads it only behind the guards: HTTPS only, no redirects, no credentials in the URL, all DNS answers public, image content type and a 24 MiB byte cap. The validated DNS addresses are pinned into the actual `https.request` connection (no second resolution), closing the DNS-rebinding window. Otherwise the download is refused with an error code.
 - Parameter presets live only in browser `localStorage`. Use only photos of yourself or with permission from both people; the provider may reject real-person references.
 
 ## Limitations
@@ -88,7 +88,6 @@ The model field accepts manual input and the settings panel offers suggestions (
 - Likeness and review outcomes depend on the model and the platform policy; no guarantee of a perfect match. The plugin only offers readable errors and "switch channel and retry"; it does not change moderation results.
 - Reusing a base image requires that stored result to still be on disk; when it is gone the Host refuses the request with `missing_base` and the workbench clears the base image automatically. At most 3 references per request (groom + bride + base image).
 - History is local to the profile (the newest 60 results, plus favorites and records still referenced by others), not synced across devices. Presets are browser-local and lost when the browser storage is cleared.
-- The result-URL guard resolves and validates every DNS answer before downloading but does not pin the validated address into the connection: a DNS-rebinding TOCTOU remains theoretically possible. It is a low risk for local personal use; add egress restrictions in untrusted networks.
 - No proxy, no private deployment, no ComfyUI, no subscription login and no reverse-engineered web APIs; only public domestic provider APIs.
 - Built against DSH `0.2.2-rc.5`; newer major releases may need sidebar API updates.
 

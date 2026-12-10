@@ -1,9 +1,9 @@
 {
   "name": "dsh-wedding-studio",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
-  "description": "A DSH right-sidebar wedding-photo workbench: two real-photo references plus shot size, camera, outfit, lighting and prompt, generated through a domestic image model (Volcengine Ark Seedream or an OpenAI-compatible channel); v0.3.0 adds 1-4 candidates, dual-provider comparison, scene suites, continue-editing with a base image, retakes, favorites and parameter presets.",
+  "description": "A DSH right-sidebar wedding-photo workbench: two real-photo references plus shot size, camera, outfit, lighting and prompt, generated through a domestic image model (Volcengine Ark Seedream or an OpenAI-compatible channel). v0.3.1 adds 1-4 candidates, dual-provider comparison, scene suites, continue-editing with a base image, retakes, favorites and parameter presets, with pinned DNS result downloads and serialized local storage.",
   "license": "MIT",
   "author": "looeiy",
   "keywords": [

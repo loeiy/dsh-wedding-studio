@@ -4,16 +4,20 @@
  * download guard. Run with `node tests/unit.test.mjs`.
  */
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
 import { buildPrompt, cleanExtraPrompt, normalizeOptions, publicCatalog, DEFAULT_OPTIONS, MAX_CANDIDATES, SUITE_SCENES } from '../prompt.js';
 import {
   MAX_REFERENCES,
   ProviderError,
   assertPublicImageURL,
+  createPinnedLookup,
   downloadImageBytes,
   generateImage,
   isPrivateAddress,
   pixelsFor,
   providerError,
+  resolvePublicImageURL,
   seedreamSize,
   sniffMediaType,
 } from '../providers.js';
@@ -139,6 +143,82 @@ await assert.rejects(() => downloadImageBytes('https://example.com/a.png', {
   fetchFn: async () => new Response(PNG, { status: 500 }),
 }), /HTTP 500/);
 console.log('PASS download guard');
+
+// 7. Pinned HTTPS path: the validated DNS answers are handed to https.request,
+//    so the connection cannot re-resolve the hostname to a private address.
+const resolved = await resolvePublicImageURL('https://example.com/a.png', publicLookup);
+assert.equal(resolved.addresses.length, 1);
+assert.equal(resolved.addresses[0].address, PUBLIC_ADDRESS);
+const constLookup = createPinnedLookup([{ address: PUBLIC_ADDRESS, family: 4 }]);
+let singleAnswer;
+constLookup('example.com', {}, (error, address, family) => {
+  assert.equal(error, null);
+  singleAnswer = [address, family];
+});
+assert.deepEqual(singleAnswer, [PUBLIC_ADDRESS, 4]);
+let allAnswers;
+constLookup('example.com', { all: true }, (error, addresses) => {
+  assert.equal(error, null);
+  allAnswers = addresses;
+});
+assert.deepEqual(allAnswers, [{ address: PUBLIC_ADDRESS, family: 4 }]);
+const fakePinnedRequest = (statusCode, headers, body) => (options, callback) => {
+  assert.equal(options.hostname, 'example.com');
+  assert.equal(options.servername, 'example.com');
+  assert.equal(typeof options.lookup, 'function');
+  let pinned;
+  options.lookup('example.com', {}, (error, address, family) => {
+    assert.equal(error, null);
+    pinned = [address, family];
+  });
+  assert.deepEqual(pinned, [PUBLIC_ADDRESS, 4], 'the pinned lookup must return the validated address');
+  const response = Readable.from(body === undefined ? [PNG] : [Buffer.from(body)]);
+  response.statusCode = statusCode;
+  response.headers = headers;
+  const request = new EventEmitter();
+  request.end = () => setImmediate(() => callback(response));
+  request.destroy = () => {};
+  return request;
+};
+const pinnedDownload = await downloadImageBytes('https://example.com/a.png', {
+  maxBytes: 1024,
+  lookupFn: publicLookup,
+  requestFn: fakePinnedRequest(200, { 'content-type': 'image/png', 'content-length': String(PNG.length) }),
+});
+assert.equal(pinnedDownload.mediaType, 'image/png');
+assert.equal(pinnedDownload.bytes.length, PNG.length);
+await assert.rejects(() => downloadImageBytes('https://example.com/a.png', {
+  maxBytes: 1024,
+  lookupFn: publicLookup,
+  requestFn: fakePinnedRequest(302, { location: 'https://evil.example/b.png' }),
+}), /HTTP 302/, 'redirects are not followed');
+await assert.rejects(() => downloadImageBytes('https://example.com/a.png', {
+  maxBytes: 1024,
+  lookupFn: publicLookup,
+  requestFn: fakePinnedRequest(200, { 'content-type': 'text/html' }, '<html>'),
+}), /非图片/);
+await assert.rejects(() => downloadImageBytes('https://example.com/a.png', {
+  maxBytes: 1024,
+  lookupFn: publicLookup,
+  requestFn: fakePinnedRequest(200, { 'content-type': 'image/png', 'content-length': '999999' }),
+}), /字节上限/);
+const ipLiteralRequest = (options, callback) => {
+  assert.equal(options.lookup, undefined, 'IP literals are already pinned');
+  assert.equal(options.servername, undefined);
+  const response = Readable.from([PNG]);
+  response.statusCode = 200;
+  response.headers = { 'content-type': 'image/png' };
+  const request = new EventEmitter();
+  request.end = () => setImmediate(() => callback(response));
+  request.destroy = () => {};
+  return request;
+};
+const literalDownload = await downloadImageBytes('https://8.8.8.8/a.png', {
+  maxBytes: 1024,
+  requestFn: ipLiteralRequest,
+});
+assert.equal(literalDownload.mediaType, 'image/png');
+console.log('PASS pinned HTTPS download');
 
 // 7. Provider error classification.
 assert.equal(providerError(401, '{}').code, 'auth');

@@ -258,6 +258,36 @@ const unknownFavorite = await call('/wedding-studio/favorite', { method: 'POST',
 assert.equal(unknownFavorite.status, 404);
 console.log('PASS history + favorite');
 
+// 8b. Torn/orphan files are swept on the next save, and parallel saves are
+// serialized by the store queue.
+const storePath = path.join(testHome, 'wedding-studio', 'images');
+await fs.writeFile(path.join(storePath, 'orphan.png'), PNG_BYTES);
+await fs.writeFile(path.join(storePath, 'torn.json'), '{not json');
+await fs.writeFile(path.join(storePath, 'partial.tmp'), 'x');
+globalThis.fetch = async () => b64Response();
+const parallelGenerations = await Promise.all([0, 1, 2, 3].map(() => call('/wedding-studio/generate', {
+  method: 'POST',
+  body: { provider: 'seedream', refs, options: {} },
+})));
+assert.ok(parallelGenerations.every(generation => generation.status === 200), 'parallel saves must succeed');
+const sweptNames = await fs.readdir(storePath);
+assert.equal(sweptNames.includes('orphan.png'), false, 'orphan image should be swept');
+assert.equal(sweptNames.includes('torn.json'), false, 'unparseable metadata should be swept');
+assert.equal(sweptNames.some(name => name.endsWith('.tmp')), false, 'temp files should be swept');
+const parallelHistory = await call('/wedding-studio/history');
+const parallelItem = parallelHistory.json.items[0];
+const parallelFavorite = await Promise.all([
+  call('/wedding-studio/favorite', { method: 'POST', body: { id: parallelItem.id, favorite: true } }),
+  call('/wedding-studio/generate', { method: 'POST', body: { provider: 'seedream', refs, options: {} } }),
+]);
+assert.equal(parallelFavorite[0].status, 200);
+assert.equal(parallelFavorite[1].status, 200);
+for (const entry of (await call('/wedding-studio/history')).json.items) {
+  const metaPath = path.join(storePath, entry.id + '.json');
+  JSON.parse(await fs.readFile(metaPath, 'utf8'));
+}
+console.log('PASS store sweep + serialized writes');
+
 // 9. Compatible channel request body and a URL result are guarded.
 credentials.store.set('WEDDING_STUDIO_COMPATIBLE_API_KEY', 'compat-key-999999');
 generationRequests.length = 0;
