@@ -1,11 +1,25 @@
 /**
  * Image providers for the wedding studio.
  *
- * v1 targets Volcengine Ark Seedream (the domestic model recommended for
- * realistic two-person reference edits). A second, deliberately narrow
- * OpenAI-compatible channel covers SiliconFlow-style relays that take an
- * `image`/`image2` JSON body.
+ * v1 targeted Volcengine Ark Seedream (the domestic model recommended for
+ * realistic two-person reference edits) plus a narrow OpenAI-compatible
+ * channel for SiliconFlow-style relays that accept an `image`/`image2`/
+ * `image3` JSON body.
+ *
+ * v0.3.0 keeps the same two provider families but grows them into explicit
+ * capabilities (how many references a channel accepts, whether it can take a
+ * base image, which ratios/tiers are advertised) and adds:
+ *   - structured provider errors so the workbench can offer "switch channel
+ *     and retry" for real-person moderation rejections;
+ *   - a guarded result-URL downloader (HTTPS only, no redirects, public
+ *     destinations only, byte cap, magic-byte sniff) instead of following
+ *     whatever URL a provider returns.
+ *
+ * No proxy support and no local/private deployment: this plugin only talks to
+ * public domestic image APIs directly from the DSH Host.
  */
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 
 /** Default Volcengine Ark API base URL. */
 export const DEFAULT_SEEDREAM_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3';
@@ -22,6 +36,12 @@ export const DEFAULT_COMPATIBLE_BASE_URL = '';
 /** Default compatible model (SiliconFlow's multi-reference edit model). */
 export const DEFAULT_COMPATIBLE_MODEL = 'Qwen/Qwen-Image-Edit-2509';
 
+/** Reference-count ceiling shared by both providers (groom + bride + base). */
+export const MAX_REFERENCES = 3;
+
+/** Largest JSON envelope accepted from an upstream image service. */
+const MAX_PROVIDER_JSON_BYTES = 32 * 1024 * 1024;
+
 /** Seedream 5.0 pro / flash / 5.5 official tier × ratio pixel table. */
 const SEEDREAM_SIZE_TABLE = {
   '1:1': { '1K': '1024x1024', '1.5K': '1536x1536', '2K': '2048x2048' },
@@ -33,13 +53,22 @@ const SEEDREAM_SIZE_TABLE = {
   '2:3': { '1K': '832x1248', '1.5K': '1248x1872', '2K': '1664x2496' },
 };
 
+/** Reference to the size table so the browser can show the real pixels. */
+export { SEEDREAM_SIZE_TABLE };
+
 /** Resolve the Seedream `size` string for a ratio and a supported tier. */
 export function seedreamSize(aspect, tier) {
   const row = SEEDREAM_SIZE_TABLE[aspect] ?? SEEDREAM_SIZE_TABLE['3:4'];
   return row[tier] ?? row['2K'];
 }
 
-/** The provider ids the panel offers, with their defaults and credential references. */
+/** Pixel dimensions for one provider/ratio/tier, or `undefined` when numeric. */
+export function pixelsFor(providerId, aspect, tier) {
+  if (providerId !== 'seedream') return undefined;
+  return seedreamSize(aspect, tier);
+}
+
+/** The provider ids the panel offers, with capabilities and credential refs. */
 export const PROVIDERS = {
   seedream: {
     id: 'seedream',
@@ -54,6 +83,13 @@ export const PROVIDERS = {
       'doubao-seedream-5-0-pro-260628',
       'doubao-seedream-5-0-flash-260915',
     ],
+    capabilities: {
+      maxRefs: 3,
+      baseImage: true,
+      tiers: ['1K', '1.5K', '2K'],
+      aspects: Object.keys(SEEDREAM_SIZE_TABLE),
+      showsPixels: true,
+    },
     hint: {
       zh: '在火山方舟控制台开通「图片生成」并创建 API Key；模型默认 doubao-seedream-5-5-261028，可在上面替换。',
       en: 'Enable image generation in the Volcengine Ark console and create an API key. The default model is doubao-seedream-5-5-261028 and can be replaced above.',
@@ -72,6 +108,13 @@ export const PROVIDERS = {
       'Qwen/Qwen-Image-Edit',
       'MiniMax/MiniMax-H3-Image',
     ],
+    capabilities: {
+      maxRefs: 3,
+      baseImage: true,
+      tiers: ['1K', '1.5K', '2K'],
+      aspects: ['1:1', '4:3', '3:4', '16:9', '9:16', '3:2', '2:3'],
+      showsPixels: false,
+    },
     hint: {
       zh: '接口地址默认 https://api.siliconflow.cn/v1，模型建议 Qwen/Qwen-Image-Edit-2509（最多三张参考图），Key 用硅基流动的 API Key。',
       en: 'Base URL defaults to https://api.siliconflow.cn/v1; use Qwen/Qwen-Image-Edit-2509 (up to three references) and your SiliconFlow API key.',
@@ -81,12 +124,12 @@ export const PROVIDERS = {
 
 /** Resolve a provider id or fall back to Seedream. */
 export function resolveProvider(id) {
-  return PROVIDERS[id] ?? PROVIDERS.seedream;
+  return Object.prototype.hasOwnProperty.call(PROVIDERS, id) ? PROVIDERS[id] : PROVIDERS.seedream;
 }
 
 /** Provider list for the panel. */
 export function providerCatalog() {
-  return Object.values(PROVIDERS).map(({ id, zh, en, defaultBaseURL, defaultModel, docURL, hint, modelOptions }) => ({
+  return Object.values(PROVIDERS).map(({ id, zh, en, defaultBaseURL, defaultModel, docURL, hint, modelOptions, capabilities }) => ({
     id,
     label: { zh, en },
     defaultBaseURL,
@@ -94,7 +137,77 @@ export function providerCatalog() {
     docURL,
     hint,
     modelOptions: modelOptions ?? [],
+    capabilities,
   }));
+}
+
+/**
+ * A user-readable generation failure with a stable code the workbench can act
+ * on (auth / rate / person / config / upstream / timeout / network).
+ */
+export class ProviderError extends Error {
+  /**
+   * @param {string} message - already localized Chinese message for the panel.
+   * @param {{ code?: string, suggestion?: string, retryProvider?: string, status?: number, detail?: string }} [info]
+   */
+  constructor(message, info = {}) {
+    super(message);
+    this.name = 'ProviderError';
+    this.code = info.code ?? 'unknown';
+    this.suggestion = info.suggestion ?? '';
+    this.retryProvider = info.retryProvider;
+    this.status = info.status;
+    this.detail = info.detail ?? '';
+  }
+}
+
+/** Whether upstream error text looks like a real-person / sensitive-content block. */
+function looksLikePersonBlock(detail) {
+  return /PrivacyInformation|SensitiveContent|Risk\s*Not\s*Pass|真人|敏感|审核|内容安全|不合规/i.test(detail);
+}
+
+/**
+ * Classify a non-OK upstream response into a ProviderError.
+ *
+ * @param {number} status - HTTP status from the image service.
+ * @param {string} text - raw response body.
+ */
+export function providerError(status, text) {
+  let detail = '';
+  try {
+    const parsed = JSON.parse(text);
+    const error = parsed?.error;
+    detail = typeof error === 'string'
+      ? error
+      : typeof error?.message === 'string'
+        ? error.message
+        : typeof parsed?.message === 'string'
+          ? parsed.message
+          : '';
+  } catch {
+    detail = text;
+  }
+  detail = String(detail).replace(/\s+/g, ' ').trim().slice(0, 400);
+  const base = `生图服务返回 HTTP ${String(status)}${detail.length > 0 ? `：${detail}` : ''}`;
+  if (looksLikePersonBlock(detail)) {
+    return new ProviderError(`${base}。参考图可能被判定为含真人或敏感内容：请更换照片，或改用「OpenAI 兼容渠道」里的 Qwen-Image-Edit 等模型`, {
+      code: 'person',
+      suggestion: '更换正面清晰照片，或切换到另一渠道重试',
+      retryProvider: 'compatible',
+      status,
+      detail,
+    });
+  }
+  if (status === 401 || status === 403) {
+    return new ProviderError(`${base}。API Key 无效、权限不足或未开通图片生成`, { code: 'auth', suggestion: '检查 API Key 与开通状态', status, detail });
+  }
+  if (status === 429) {
+    return new ProviderError(`${base}。触发限流，请稍后重试或降低生成频率`, { code: 'rate', suggestion: '稍后重试', status, detail });
+  }
+  if (status >= 500) {
+    return new ProviderError(`${base}。生图服务暂时不可用，请稍后重试`, { code: 'upstream', suggestion: '稍后重试', status, detail });
+  }
+  return new ProviderError(base, { code: 'upstream', suggestion: '检查参数、模型名与额度后重试', status, detail });
 }
 
 /** Media type from a data-URL prefix or a response content type. */
@@ -104,13 +217,40 @@ function mediaTypeOf(value) {
 }
 
 /** Sniff an image media type from magic bytes (Ark omits mime_type). */
-function sniffMediaType(bytes) {
+export function sniffMediaType(bytes) {
   if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
   if (bytes.length >= 12 && String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) === 'RIFF'
     && String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]) === 'WEBP') return 'image/webp';
   if (bytes.length >= 4 && String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) === 'GIF8') return 'image/gif';
   return undefined;
+}
+
+/** Read a fetch response body as UTF-8 text with a hard byte cap. */
+async function readBoundedText(response, maxBytes) {
+  if (response.body === null || typeof response.body?.getReader !== 'function') {
+    const text = typeof response.text === 'function' ? await response.text() : '';
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) throw new ProviderError(`生图服务响应超过 ${String(maxBytes)} 字节上限`, { code: 'upstream' });
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      total += next.value.byteLength;
+      if (total > maxBytes) throw new ProviderError(`生图服务响应超过 ${String(maxBytes)} 字节上限`, { code: 'upstream' });
+      chunks.push(Buffer.from(next.value));
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 /** Read a fetch response body with a hard byte cap. */
@@ -124,7 +264,7 @@ async function readBoundedBytes(response, maxBytes) {
       const next = await reader.read();
       if (next.done) break;
       total += next.value.byteLength;
-      if (total > maxBytes) throw new Error(`图片响应超过 ${String(maxBytes)} 字节上限`);
+      if (total > maxBytes) throw new ProviderError(`图片响应超过 ${String(maxBytes)} 字节上限`, { code: 'upstream' });
       chunks.push(next.value);
     }
   } catch (error) {
@@ -142,119 +282,241 @@ async function readBoundedBytes(response, maxBytes) {
   return joined;
 }
 
+/** True when an IP literal belongs to a private, loopback or reserved range. */
+export function isPrivateAddress(address) {
+  const family = isIP(address);
+  if (family === 4) {
+    const parts = address.split('.').map(Number);
+    if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && (b === 0 || b === 88 || b === 168)) return true;
+    if (a === 198 && (b === 18 || b === 19 || b === 51)) return true;
+    if (a === 203 && b === 0) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (family === 6) {
+    const normalized = address.toLowerCase();
+    if (normalized === '::' || normalized === '::1') return true;
+    if (normalized.startsWith('::ffff:')) return isPrivateAddress(normalized.slice(7));
+    // IPv4-compatible (::a.b.c.d / ::x), unspecified/loopback already handled.
+    if (normalized.startsWith('::')) return true;
+    // NAT64 well-known prefix and local-use prefix.
+    if (normalized.startsWith('64:ff9b:')) return true;
+    // 6to4 relay addresses embed an IPv4 address.
+    if (normalized.startsWith('2002:')) return true;
+    // 0100::/64 discard-only prefix.
+    if (normalized.startsWith('100:')) return true;
+    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true;
+    if (normalized.startsWith('fe8') || normalized.startsWith('fe9') || normalized.startsWith('fea') || normalized.startsWith('feb')) return true;
+    if (normalized.startsWith('ff')) return true;
+    if (normalized.startsWith('2001:db8')) return true;
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Validate a provider result URL before downloading it.
+ *
+ * Domestic image services normally return `b64_json`, but some relays answer
+ * with a URL. The Host must not follow an arbitrary URL: only HTTPS, no
+ * credentials in the URL, no local/private hostnames, and every DNS answer
+ * must be a public address (redirects are refused by the caller).
+ *
+ * @param {string} value - result URL from the provider envelope.
+ * @param {(host: string, options: { all: boolean }) => Promise<Array<{ address: string }>>} [lookupFn]
+ * @returns {Promise<URL>} parsed, validated URL.
+ */
+export async function assertPublicImageURL(value, lookupFn = dnsLookup) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new ProviderError('生图服务返回的图片地址不是合法 URL', { code: 'upstream' });
+  }
+  if (url.protocol !== 'https:') {
+    throw new ProviderError('生图服务返回的图片地址不是 HTTPS，已拒绝下载', { code: 'upstream' });
+  }
+  if (url.username.length > 0 || url.password.length > 0) {
+    throw new ProviderError('生图服务返回的图片地址包含凭据，已拒绝下载', { code: 'upstream' });
+  }
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.home.arpa')) {
+    throw new ProviderError('生图服务返回了本机/内网图片地址，已拒绝下载', { code: 'upstream' });
+  }
+  if (isIP(host) !== 0) {
+    if (isPrivateAddress(host)) throw new ProviderError('生图服务返回了内网图片地址，已拒绝下载', { code: 'upstream' });
+    return url;
+  }
+  let answers;
+  try {
+    answers = await lookupFn(host, { all: true });
+  } catch {
+    throw new ProviderError('图片地址域名解析失败，已拒绝下载', { code: 'network' });
+  }
+  if (!Array.isArray(answers) || answers.length === 0) {
+    throw new ProviderError('图片地址域名解析失败，已拒绝下载', { code: 'network' });
+  }
+  for (const answer of answers) {
+    if (isPrivateAddress(answer.address)) throw new ProviderError('图片地址解析到内网地址，已拒绝下载', { code: 'upstream' });
+  }
+  return url;
+}
+
+/**
+ * Download one result image from a provider URL under the guard above.
+ *
+ * @param {string} value - result URL.
+ * @param {{ signal?: AbortSignal, maxBytes: number, lookupFn?: Function, fetchFn?: typeof fetch }} options
+ */
+export async function downloadImageBytes(value, { signal, maxBytes, lookupFn, fetchFn = fetch }) {
+  const url = await assertPublicImageURL(value, lookupFn);
+  let response;
+  try {
+    response = await fetchFn(url, {
+      method: 'GET',
+      redirect: 'error',
+      signal,
+      headers: { accept: 'image/*' },
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new ProviderError(`下载生成图片失败：${error instanceof Error ? error.message : String(error)}`, { code: 'network' });
+  }
+  if (!response.ok) {
+    throw new ProviderError(`下载生成图片失败（HTTP ${String(response.status)}）`, { code: 'upstream' });
+  }
+  const headerType = response.headers.get('content-type');
+  const contentType = mediaTypeOf(headerType);
+  if (headerType !== null && headerType.length > 0 && contentType === undefined && !/octet-stream/i.test(headerType)) {
+    throw new ProviderError('图片地址返回了非图片内容，已拒绝下载', { code: 'upstream' });
+  }
+  const bytes = await readBoundedBytes(response, maxBytes);
+  const sniffed = sniffMediaType(bytes);
+  const mediaType = sniffed ?? contentType ?? 'image/png';
+  if (bytes.length === 0) throw new ProviderError('生图服务返回了空图片', { code: 'upstream' });
+  if (sniffed === undefined && contentType === undefined) {
+    throw new ProviderError('图片地址返回的内容不是有效图片', { code: 'upstream' });
+  }
+  return { bytes, mediaType };
+}
+
 /** Download the first image byte payload from a provider result envelope. */
-async function firstImage(payload, signal, maxBytes) {
+async function firstImage(payload, signal, maxBytes, lookupFn) {
   const candidates = [];
   if (payload !== null && typeof payload === 'object') {
-    const record = payload;
-    if (Array.isArray(record.data)) candidates.push(...record.data);
-    if (Array.isArray(record.images)) candidates.push(...record.images);
-    if (Array.isArray(record.output)) candidates.push(...record.output);
+    if (Array.isArray(payload.data)) candidates.push(...payload.data);
+    if (Array.isArray(payload.images)) candidates.push(...payload.images);
+    if (Array.isArray(payload.output)) candidates.push(...payload.output);
   }
   for (const candidate of candidates) {
     if (candidate === null || typeof candidate !== 'object') continue;
-    const item = candidate;
-    const b64 = typeof item.b64_json === 'string' && item.b64_json.length > 0 ? item.b64_json : undefined;
+    const b64 = typeof candidate.b64_json === 'string' && candidate.b64_json.length > 0 ? candidate.b64_json : undefined;
     if (b64 !== undefined) {
       const bytes = Buffer.from(b64.replace(/\s+/g, ''), 'base64');
       if (bytes.length === 0) continue;
-      return { bytes: new Uint8Array(bytes), mediaType: sniffMediaType(bytes) ?? mediaTypeOf(item.mime_type) ?? 'image/png' };
+      if (bytes.length > maxBytes) throw new ProviderError(`图片响应超过 ${String(maxBytes)} 字节上限`, { code: 'upstream' });
+      return { bytes: new Uint8Array(bytes), mediaType: sniffMediaType(bytes) ?? mediaTypeOf(candidate.mime_type) ?? 'image/png' };
     }
-    const url = typeof item.url === 'string' && item.url.length > 0 ? item.url : undefined;
+    const url = typeof candidate.url === 'string' && candidate.url.length > 0 ? candidate.url : undefined;
     if (url !== undefined) {
-      const response = await fetch(url, { redirect: 'follow', signal });
-      if (!response.ok) throw new Error(`下载生成图片失败（HTTP ${String(response.status)}）`);
-      const bytes = await readBoundedBytes(response, maxBytes);
-      return { bytes, mediaType: sniffMediaType(bytes) ?? mediaTypeOf(response.headers.get('content-type')) ?? 'image/png' };
+      return downloadImageBytes(url, { signal, maxBytes, lookupFn });
     }
   }
-  throw new Error('生图服务没有返回图片');
+  throw new ProviderError('生图服务没有返回图片', { code: 'upstream' });
 }
 
-/** Extract a provider error message from a non-OK response body. */
-function providerError(status, text) {
-  let detail = '';
-  try {
-    const parsed = JSON.parse(text);
-    const error = parsed?.error;
-    detail = typeof error === 'string' ? error : typeof error?.message === 'string' ? error.message : typeof parsed?.message === 'string' ? parsed.message : '';
-  } catch {
-    detail = text;
-  }
-  detail = detail.replace(/\s+/g, ' ').trim().slice(0, 400);
-  const message = `生图服务返回 HTTP ${String(status)}${detail.length > 0 ? `：${detail}` : ''}`;
-  // Ark runs a real-person detection pass; explain the usual remedy instead of
-  // leaving the raw provider code as the only hint.
-  if (/PrivacyInformation|SensitiveContent|Risk\s*Not\s*Pass|真人|敏感/i.test(detail)) {
-    return `${message}。参考图可能被判定为含真人或敏感内容：请更换照片，或改用「OpenAI 兼容渠道」里的 Qwen-Image-Edit 等模型`;
-  }
-  return message;
+/** Normalize a provider request failure (network layer) into a ProviderError. */
+function transportError(error) {
+  if (error instanceof ProviderError) return error;
+  if (error instanceof Error && error.name === 'AbortError') throw error;
+  const message = error instanceof Error ? error.message : String(error);
+  return new ProviderError(`请求生图服务失败：${message.slice(0, 300)}`, { code: 'network', suggestion: '检查网络与接口地址后重试' });
 }
 
-/** Generate through Volcengine Ark's Seedream image API with two reference images. */
-async function generateSeedream({ apiKey, baseURL, model, prompt, refs, aspect, tier, signal, maxBytes }) {
+/** Generate through Volcengine Ark's Seedream image API with reference images. */
+async function generateSeedream({ apiKey, baseURL, model, prompt, refs, aspect, tier, signal, maxBytes, lookupFn }) {
   const endpoint = new URL('images/generations', baseURL.endsWith('/') ? baseURL : `${baseURL}/`);
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    redirect: 'error',
-    signal,
-    headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model,
-      prompt,
-      image: refs,
-      size: seedreamSize(aspect, tier),
-      response_format: 'b64_json',
-      watermark: false,
-    }),
-  });
-  const text = await response.text();
-  if (!response.ok) throw new Error(providerError(response.status, text));
+  let response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      signal,
+      headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        prompt,
+        image: refs,
+        size: seedreamSize(aspect, tier),
+        response_format: 'b64_json',
+        watermark: false,
+      }),
+    });
+  } catch (error) {
+    throw transportError(error);
+  }
+  const text = await readBoundedText(response, MAX_PROVIDER_JSON_BYTES);
+  if (!response.ok) throw providerError(response.status, text);
   let payload;
   try {
     payload = JSON.parse(text);
   } catch {
-    throw new Error('生图服务返回了无法解析的 JSON');
+    throw new ProviderError('生图服务返回了无法解析的 JSON', { code: 'upstream' });
   }
-  return firstImage(payload, signal, maxBytes);
+  return firstImage(payload, signal, maxBytes, lookupFn);
 }
 
 /**
  * Generate through a SiliconFlow-style OpenAI-compatible channel: the JSON
- * `images/generations` body carries the prompts and up to three reference
+ * `images/generations` body carries the prompt and up to three reference
  * images as `image`, `image2`, `image3`.
  */
-async function generateCompatible({ apiKey, baseURL, model, prompt, refs, signal, maxBytes }) {
-  if (baseURL.trim().length === 0) throw new Error('请先在右上角「设置」里填写兼容渠道的接口地址，例如 https://api.siliconflow.cn/v1');
+async function generateCompatible({ apiKey, baseURL, model, prompt, refs, signal, maxBytes, lookupFn }) {
+  if (baseURL.trim().length === 0) throw new ProviderError('请先在右上角「设置」里填写兼容渠道的接口地址，例如 https://api.siliconflow.cn/v1', { code: 'config', suggestion: '填写接口地址' });
   const endpoint = new URL('images/generations', baseURL.endsWith('/') ? baseURL : `${baseURL}/`);
   const body = { model, prompt, image: refs[0] };
   if (refs[1] !== undefined) body.image2 = refs[1];
   if (refs[2] !== undefined) body.image3 = refs[2];
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    redirect: 'error',
-    signal,
-    headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const text = await response.text();
-  if (!response.ok) throw new Error(providerError(response.status, text));
+  let response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      signal,
+      headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    throw transportError(error);
+  }
+  const text = await readBoundedText(response, MAX_PROVIDER_JSON_BYTES);
+  if (!response.ok) throw providerError(response.status, text);
   let payload;
   try {
     payload = JSON.parse(text);
   } catch {
-    throw new Error('生图服务返回了无法解析的 JSON');
+    throw new ProviderError('生图服务返回了无法解析的 JSON', { code: 'upstream' });
   }
-  return firstImage(payload, signal, maxBytes);
+  return firstImage(payload, signal, maxBytes, lookupFn);
 }
 
 /**
  * Generate one wedding image.
  *
- * @param {object} input - provider id, resolved API key, base URL, model, prompt, reference data URLs, ratio, tier, abort signal and byte cap.
+ * @param {object} input - provider id, resolved API key, base URL, model,
+ *   prompt, reference data URLs (2 or 3), ratio, tier, abort signal and byte cap.
  * @returns {Promise<{bytes: Uint8Array, mediaType: string}>} image bytes and media type.
  */
 export async function generateImage(input) {
+  if (!Array.isArray(input.refs) || input.refs.length < 2 || input.refs.length > MAX_REFERENCES) {
+    throw new ProviderError(`参考图数量必须是 2–${String(MAX_REFERENCES)} 张`, { code: 'config' });
+  }
   if (input.provider === 'compatible') return generateCompatible(input);
   return generateSeedream(input);
 }

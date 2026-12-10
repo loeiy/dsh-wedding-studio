@@ -5,7 +5,9 @@
   "description": "Development-only test harness for dsh-wedding-studio; not part of the plugin bundle.",
   "scripts": {
     "test:host": "node host.test.mjs",
-    "test:ui": "node ui.test.mjs"
+    "test:unit": "node unit.test.mjs",
+    "test:ui": "node ui.test.mjs",
+    "test:all": "node host.test.mjs && node unit.test.mjs && node ui.test.mjs"
   },
   "devDependencies": {
     "jsdom": "^24.1.3",

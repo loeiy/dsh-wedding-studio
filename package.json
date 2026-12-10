@@ -1,9 +1,9 @@
 {
   "name": "dsh-wedding-studio",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "A DSH right-sidebar wedding-photo workbench: two real-photo references plus shot size, camera, outfit, lighting and prompt, generated through a domestic image model (Volcengine Ark Seedream or an OpenAI-compatible channel).",
+  "description": "A DSH right-sidebar wedding-photo workbench: two real-photo references plus shot size, camera, outfit, lighting and prompt, generated through a domestic image model (Volcengine Ark Seedream or an OpenAI-compatible channel); v0.3.0 adds 1-4 candidates, dual-provider comparison, scene suites, continue-editing with a base image, retakes, favorites and parameter presets.",
   "license": "MIT",
   "author": "looeiy",
   "keywords": [
@@ -14,11 +14,21 @@
     "seedream",
     "wedding"
   ],
+  "scripts": {
+    "check": "node --check index.js && node --check providers.js && node --check prompt.js && node --check client.js",
+    "test": "node tests/host.test.mjs",
+    "test:unit": "node tests/unit.test.mjs",
+    "test:ui": "npm --prefix tests ci && node tests/ui.test.mjs",
+    "test:all": "npm run check && npm test && npm run test:unit && npm run test:ui"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.3.0"
   },
   "files": [
     "index.js",
@@ -30,14 +40,12 @@
     "icon.svg",
     "README.md",
     "README.en.md",
+    "CHANGELOG.md",
     "docs"
   ],
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
-    },
-    "engines": {
-      "dsh": ">=0.2.2-rc.5 <0.3.0"
     },
     "client": {
       "platform": "web",

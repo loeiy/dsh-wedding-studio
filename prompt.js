@@ -4,6 +4,10 @@
  * The Host owns the wording of every option so the browser only sends ids.
  * Each entry carries both Chinese and English labels for the browser, and the
  * Chinese phrase that is spliced into the model prompt.
+ *
+ * Prompt assembly is deliberately deterministic: a vertical workbench does not
+ * want the Agent to reinterpret the user's参数, so the same option ids always
+ * produce the same model prompt.
  */
 
 /** Create a closed option catalog: `id` → label pair + prompt phrase. */
@@ -80,6 +84,7 @@ export const OPTION_CATALOG = {
       entry('3:4', '竖幅 3:4', 'Portrait 3:4', '竖幅 3:4'),
       entry('9:16', '竖屏 9:16', 'Vertical 9:16', '竖屏 9:16'),
       entry('2:3', '竖幅 2:3', 'Portrait 2:3', '竖幅 2:3'),
+      entry('3:2', '横幅 3:2', 'Landscape 3:2', '横幅 3:2'),
       entry('1:1', '方形 1:1', 'Square 1:1', '方形 1:1'),
       entry('4:3', '横幅 4:3', 'Landscape 4:3', '横幅 4:3'),
       entry('16:9', '横幅 16:9', 'Landscape 16:9', '横幅 16:9'),
@@ -98,6 +103,27 @@ export const OPTION_CATALOG = {
 /** All option-group ids, used to validate an incoming request. */
 export const OPTION_GROUPS = Object.keys(OPTION_CATALOG);
 
+/** Default option ids; also used when a request omits a group. */
+export const DEFAULT_OPTIONS = {
+  shotSize: 'half',
+  camera: 'eye',
+  outfit: 'white-dress',
+  lighting: 'golden',
+  scene: 'beach',
+  style: 'realistic',
+  aspect: '3:4',
+  tier: '1.5K',
+};
+
+/** Multi-scene suite ceiling: one image per selected scene. */
+export const MAX_SUITE_SCENES = 4;
+
+/** Candidate ceiling for a single shoot (same prompt, multiple takes). */
+export const MAX_CANDIDATES = 4;
+
+/** Scene ids that can be queued in suite mode. */
+export const SUITE_SCENES = OPTION_CATALOG.scene.entries.map(item => item.id);
+
 /** The browser-facing version of the catalog (phrases never leave the Host). */
 export function publicCatalog() {
   const out = {};
@@ -110,10 +136,13 @@ export function publicCatalog() {
   return out;
 }
 
-/** Resolve one option group entry, falling back to the group's first entry. */
+/** Resolve one option group entry, falling back to the declared default. */
 function pick(group, id) {
   const catalog = OPTION_CATALOG[group];
-  return catalog.entries.find(item => item.id === id) ?? catalog.entries[0];
+  const found = catalog.entries.find(item => item.id === id);
+  if (found !== undefined) return found;
+  const fallback = catalog.entries.find(item => item.id === DEFAULT_OPTIONS[group]);
+  return fallback ?? catalog.entries[0];
 }
 
 /** Normalized option ids from a request (invalid values fall back to defaults). */
@@ -133,14 +162,25 @@ export function cleanExtraPrompt(value) {
   return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ' ').trim().slice(0, 800);
 }
 
+/** Localized label for one option id, used by the Host when echoing metadata. */
+export function optionLabel(group, id, lang = 'zh') {
+  const catalog = OPTION_CATALOG[group];
+  const item = catalog?.entries.find(entryItem => entryItem.id === id);
+  return item ? item[lang] ?? item.zh : '';
+}
+
+/** The instruction appended when a previous result is reused as a base image. */
+const BASE_IMAGE_INSTRUCTION = '参考图 3 是上一版成片（底图）：请保持底图的构图、场景、光影与画幅，只按额外要求做修改，不要把底图整体重画；参考图 1 与参考图 2 仍分别对应两位主角，用于锁定面孔、发型与体型。';
+
 /**
  * Build the final Chinese prompt from normalized option ids and an extra note.
  *
  * @param {Record<string, string>} options - normalized option ids.
  * @param {string} extraPrompt - optional free-form requirement.
+ * @param {{ hasBaseImage?: boolean }} [context] - whether a base image is sent as reference 3.
  * @returns {string} the prompt sent to the image model.
  */
-export function buildPrompt(options, extraPrompt) {
+export function buildPrompt(options, extraPrompt, context = {}) {
   const shot = pick('shotSize', options.shotSize);
   const camera = pick('camera', options.camera);
   const outfit = pick('outfit', options.outfit);
@@ -150,13 +190,16 @@ export function buildPrompt(options, extraPrompt) {
   const aspect = pick('aspect', options.aspect);
   const parts = [
     `专业婚纱摄影成片。画面中有两位主角：男主角（参考图 1）与女主角（参考图 2）。严格保持参考图 1 与参考图 2 中人物的五官、脸型、发型与体型，不要替换成长相相似的其他人物。`,
+  ];
+  if (context.hasBaseImage === true) parts.push(BASE_IMAGE_INSTRUCTION);
+  parts.push(
     `景别与构图：${shot.phrase}。`,
     `机位：${camera.phrase}。`,
     `穿搭：${outfit.phrase}。`,
     `光影：${lighting.phrase}。`,
     `场景：${scene.phrase}。`,
     `画面风格：${style.phrase}，画幅 ${aspect.phrase}。`,
-  ];
+  );
   const extra = cleanExtraPrompt(extraPrompt);
   if (extra.length > 0) parts.push(`额外要求：${extra}。`);
   parts.push('两人自然互动、神情幸福，目光聚焦自然；画面干净，不出现文字、水印、边框与多余人物；摄影级细节。');
