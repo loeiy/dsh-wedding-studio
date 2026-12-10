@@ -16,6 +16,7 @@ import {
   generateImage,
   isPrivateAddress,
   pixelsFor,
+  providerCatalog,
   providerError,
   resolvePublicImageURL,
   seedreamSize,
@@ -74,6 +75,8 @@ assert.match(basePrompt, /参考图 1 与参考图 2 仍分别对应两位主角
 const catalog = JSON.stringify(publicCatalog());
 assert.ok(catalog.includes('全身'), 'public catalog keeps labels');
 assert.ok(!catalog.includes('全身入画的中远景'), 'public catalog must not leak prompt phrases');
+assert.equal(publicCatalog().shotSize.label, '景别', 'group labels are plain Chinese strings');
+assert.equal(typeof publicCatalog().shotSize.entries[0].label, 'string', 'entry labels are plain strings');
 console.log('PASS prompt assembly');
 
 // 4. Private / reserved address classification.
@@ -231,6 +234,9 @@ assert.equal(person.retryProvider, 'compatible');
 const generic = providerError(400, JSON.stringify({ error: { message: 'unknown model' } }));
 assert.equal(generic.code, 'upstream');
 assert.ok(generic instanceof ProviderError);
+const catalogProviders = providerCatalog();
+assert.equal(typeof catalogProviders[0].label, 'string');
+assert.equal(typeof catalogProviders[0].hint, 'string');
 console.log('PASS error classification');
 
 // 8. Reference count enforcement happens before any network call.

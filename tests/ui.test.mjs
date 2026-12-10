@@ -77,27 +77,28 @@ window.fetch = async (input, init = {}) => {
       providers: [
         {
           id: 'seedream',
-          label: { zh: '火山方舟 Seedream', en: 'Volcengine Ark Seedream' },
+          label: '火山方舟 Seedream',
           defaultBaseURL: 'https://ark.cn-beijing.volces.com/api/v3',
           defaultModel: 'doubao-seedream-5-5-261028',
           docURL: 'https://console.volcengine.com/ark',
-          hint: { zh: '在火山方舟控制台开通「图片生成」。', en: 'Enable image generation in Ark.' },
+          hint: '在火山方舟控制台开通「图片生成」。',
           modelOptions: ['doubao-seedream-5-5-261028', 'doubao-seedream-5-0-pro-260628'],
           capabilities: { maxRefs: 3, baseImage: true, tiers: ['1K', '1.5K', '2K'], aspects: ['3:4'], showsPixels: true },
         },
         {
           id: 'compatible',
-          label: { zh: '硅基流动 / OpenAI 兼容渠道', en: 'SiliconFlow / OpenAI-compatible' },
+          label: '硅基流动 / OpenAI 兼容渠道',
           defaultBaseURL: 'https://api.siliconflow.cn/v1',
           defaultModel: 'Qwen/Qwen-Image-Edit-2509',
           docURL: 'https://www.siliconflow.cn',
-          hint: { zh: '默认填写硅基流动地址。', en: 'Defaults to SiliconFlow.' },
+          hint: '默认填写硅基流动地址。',
           modelOptions: ['Qwen/Qwen-Image-Edit-2509'],
           capabilities: { maxRefs: 3, baseImage: true, tiers: ['1K', '1.5K', '2K'], aspects: ['3:4'], showsPixels: false },
         },
       ],
       groups: publicCatalog(),
       sizes: { seedream: { '3:4': { '1K': '864x1152', '1.5K': '1344x1792', '2K': '1776x2368' } } },
+      costs: { note: '参考价含 2 张输入参考图', seedream: { '1K': 0.13, '1.5K': 0.23, '2K': 0.33 } },
       defaults: {
         provider: 'seedream',
         options: { shotSize: 'half', camera: 'eye', outfit: 'white-dress', lighting: 'golden', scene: 'beach', style: 'realistic', aspect: '3:4', tier: '1.5K' },
@@ -259,6 +260,14 @@ const setInput = async (input, value) => {
   });
   await flush(20);
 };
+const setTextarea = async (area, value) => {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+  await act(async () => {
+    setter.call(area, value);
+    Simulate.change(area, { target: { value } });
+  });
+  await flush(20);
+};
 const generateCalls = () => fetchCalls.filter(call => call.url.includes('/wedding-studio/generate'));
 
 assert.match(text(), /婚纱照工作台/);
@@ -271,6 +280,8 @@ assert.equal(container.querySelectorAll('select').length >= 8, true);
 assert.ok(container.querySelector('style'), 'component style missing');
 assert.match(text(), /预计尺寸/);
 assert.match(text(), /1344x1792/, 'seedream pixel size should be shown');
+assert.match(text(), /参考成本：约 0\.23 元/);
+assert.match(text(), /预计耗时：约 1 分钟/);
 // First run auto-opens settings with the provider hint.
 assert.match(text(), /接口设置/);
 assert.match(text(), /在火山方舟控制台开通/);
@@ -342,13 +353,25 @@ assert.equal(batchCalls[0].body.shootId, batchCalls[1].body.shootId);
 assert.notEqual(batchCalls[0].body.shootId, firstCall.body.shootId);
 assert.equal(container.querySelectorAll('section.ws-shot').length, 2, 'two shoots expected');
 await setSelect(candidateSelect, 1);
+// Version numbers come from the full shoot, so the favorites filter still
+// labels the second candidate "第 2 版" even though it is shown alone.
+const candidateStars = container.querySelectorAll('section.ws-shot')[0].querySelectorAll('button[aria-pressed]');
+assert.equal(candidateStars.length, 2, 'two candidate cards expected');
+await click(candidateStars[1]);
+const favoriteFilterEarly = [...container.querySelectorAll('button')].find(button => button.textContent.trim() === '收藏');
+await click(favoriteFilterEarly);
+assert.match(text(), /第 2 版/);
+const allFilterEarly = [...container.querySelectorAll('button')].find(button => button.textContent.trim() === '全部');
+await click(allFilterEarly);
+const starsAfterFilter = container.querySelectorAll('section.ws-shot')[0].querySelectorAll('button[aria-pressed]');
+await click(starsAfterFilter[1]);
 console.log('PASS multiple candidates + shoot grouping');
 
 // Suite mode: one image per selected scene.
 await clickCheckbox('套系生成');
 const sceneChips = [...container.querySelectorAll('button.ws-chip')];
 assert.ok(sceneChips.length >= 7, 'scene chips missing');
-const suiteButton = buttonByText('套系');
+const suiteButton = buttonByText('生成套系');
 assert.ok(suiteButton, 'suite generate button missing');
 const beforeSuite = generateCalls().length;
 await click(suiteButton);
@@ -389,7 +412,7 @@ assert.match(text(), /继续编辑自上一张/);
 console.log('PASS continue editing + base image');
 
 // Retake appends to the same shoot.
-const retakeButtons = buttons().filter(button => button.textContent.trim() === '重拍');
+const retakeButtons = buttons().filter(button => button.textContent.trim() === '本组补拍');
 assert.ok(retakeButtons.length > 0, 'retake button missing');
 const beforeRetake = generateCalls().length;
 await click(retakeButtons[0]);
@@ -419,6 +442,18 @@ assert.ok(window.localStorage.getItem('wedding-studio.presets.v1').includes('雪
 const presetSelect = container.querySelector('select.ws-preset-select');
 await setSelect(presetSelect, '雪景预设');
 assert.equal(fieldSelect('场景').value, 'snow');
+// Export writes the presets JSON into the textarea; import accepts a pasted list.
+await click(buttonByText('导出'));
+const presetArea = container.querySelector('.ws-preset-io-text');
+assert.ok(presetArea, 'preset export textarea missing');
+assert.match(presetArea.value, /雪景预设/);
+await setTextarea(presetArea, JSON.stringify([{ name: '导入预设', options: { scene: 'snow' }, extraPrompt: '' }]));
+const presetIOButtons = container.querySelectorAll('.ws-preset-io button');
+assert.ok(presetIOButtons.length >= 2, 'preset import buttons missing');
+await click(presetIOButtons[0]);
+assert.match(text(), /预设已导入/);
+const presetNames = [...container.querySelectorAll('select.ws-preset-select option')].map(option => option.textContent);
+assert.ok(presetNames.includes('导入预设'), 'imported preset missing');
 console.log('PASS parameter presets');
 
 // Draft/final quick actions override the tier for one run.
@@ -501,7 +536,7 @@ window.document.body.appendChild(reloadContainer);
 const reloadRoot = createRoot(reloadContainer);
 await act(async () => { reloadRoot.render(React.createElement(bodyRegistration.component)); });
 await flush(120);
-const retakeAfterReload = [...reloadContainer.querySelectorAll('button')].find(button => button.textContent.trim() === '重拍');
+const retakeAfterReload = [...reloadContainer.querySelectorAll('button')].find(button => button.textContent.trim() === '本组补拍');
 assert.ok(retakeAfterReload, 'retake button missing after reload');
 const beforeReloadRetake = fetchCalls.filter(call => call.url.includes('/wedding-studio/generate')).length;
 await act(async () => { retakeAfterReload.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true })); });

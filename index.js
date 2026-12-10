@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import { buildPrompt, cleanExtraPrompt, normalizeOptions, publicCatalog, DEFAULT_OPTIONS, MAX_CANDIDATES, MAX_SUITE_SCENES, SUITE_SCENES } from './prompt.js';
-import { MAX_REFERENCES, ProviderError, SEEDREAM_SIZE_TABLE, generateImage, providerCatalog, resolveProvider } from './providers.js';
+import { COST_HINTS, MAX_REFERENCES, ProviderError, SEEDREAM_SIZE_TABLE, generateImage, providerCatalog, resolveProvider } from './providers.js';
 
 /** Route prefix shared with the browser half. */
 const ROUTE_PREFIX = '/wedding-studio';
@@ -28,6 +28,8 @@ const MAX_IMAGE_BYTES = 24 * 1024 * 1024;
 const GENERATION_TIMEOUT_MS = 300_000;
 /** Results kept on disk; older ones are pruned after each save. */
 const MAX_HISTORY = 60;
+/** Extra records protected beyond the newest MAX_HISTORY (favorites still unbounded). */
+const MAX_PROTECTED = 20;
 /** Reference images accepted per request: groom + bride + optional base image. */
 const REQUIRED_REFS = 2;
 
@@ -265,17 +267,19 @@ async function readHistory() {
 
 /** Remove the least recent records so the store stays bounded.
  *
- * Favorites and records still referenced by surviving metadata are retained
- * even when they are older than the newest MAX_HISTORY records; the store can
- * therefore exceed the limit by the number of protected records, but a
- * favorite or a base image used by a newer result never disappears.
+ * The newest MAX_HISTORY records are always kept. Favorites are kept on top.
+ * Records still referenced by surviving metadata (continue-editing chains) are
+ * kept only within MAX_PROTECTED extra slots; when a long edit chain exceeds
+ * that budget, the oldest non-favorite protected records are dropped and the
+ * surviving metadata's dangling `baseImageId` / `parentId` is cleared.
  *
  * Runs inside `withStoreLock()` and returns the records that were kept.
  */
 async function pruneHistory() {
   const items = await readHistory();
   const known = new Set(items.map(meta => meta.id));
-  const keep = new Set(items.slice(0, MAX_HISTORY).map(meta => meta.id));
+  const newestIds = new Set(items.slice(0, MAX_HISTORY).map(meta => meta.id));
+  const keep = new Set(newestIds);
   let changed = true;
   while (changed) {
     changed = false;
@@ -289,8 +293,41 @@ async function pruneHistory() {
       }
     }
   }
+  const favorites = new Set(items.filter(meta => meta.favorite === true).map(meta => meta.id));
+  for (const id of favorites) keep.add(id);
+  // Bound the protected chain so repeated "continue editing" cannot grow the
+  // store without limit. Favorites are user intent and never dropped here.
+  const limit = MAX_HISTORY + MAX_PROTECTED;
+  if (keep.size > limit) {
+    const droppable = items
+      .filter(meta => keep.has(meta.id) && !newestIds.has(meta.id) && !favorites.has(meta.id))
+      .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+    let overflow = keep.size - limit;
+    for (const meta of droppable) {
+      if (overflow <= 0) break;
+      keep.delete(meta.id);
+      overflow -= 1;
+    }
+  }
+  const droppedIds = new Set(items.filter(meta => !keep.has(meta.id)).map(meta => meta.id));
+  // Clear references to dropped records so a surviving item does not point at
+  // a result that is no longer on disk.
   for (const meta of items) {
-    if (meta.favorite === true) keep.add(meta.id);
+    if (!keep.has(meta.id)) continue;
+    let dirty = false;
+    for (const field of ['baseImageId', 'parentId']) {
+      if (meta[field] !== null && meta[field] !== undefined && droppedIds.has(meta[field])) {
+        meta[field] = null;
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      try {
+        await writeJsonAtomic(path.join(STORE_DIR, `${meta.id}.json`), meta);
+      } catch {
+        // Best-effort: the history list below still reflects the in-memory copy.
+      }
+    }
   }
   const kept = [];
   for (const meta of items) {
@@ -435,6 +472,7 @@ function optionsPayload() {
     providers: providerCatalog(),
     groups: publicCatalog(),
     sizes: { seedream: SEEDREAM_SIZE_TABLE },
+    costs: COST_HINTS,
     defaults: { provider: 'seedream', options: DEFAULT_OPTIONS },
     limits: {
       candidates: MAX_CANDIDATES,
@@ -675,7 +713,7 @@ export function apply(ctx) {
             return fail(res, 400, `读取 API Key 失败：${messageOf(error)}`);
           }
           if (apiKey.length === 0) {
-            return fail(res, 400, `尚未配置 ${provider.zh} 的 API Key：请点工作台右上角「设置」，在「接口设置」里填写并保存`, { code: 'config', suggestion: '配置 API Key' });
+            return fail(res, 400, `尚未配置 ${provider.label} 的 API Key：请点工作台右上角「设置」，在「接口设置」里填写并保存`, { code: 'config', suggestion: '配置 API Key' });
           }
 
           const baseURL = baseUrlOf(body.baseURL, provider.defaultBaseURL);

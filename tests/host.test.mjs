@@ -102,6 +102,8 @@ assert.equal(options.json.limits.candidates, 4);
 assert.equal(options.json.limits.suiteScenes, 4);
 assert.equal(options.json.limits.suiteSceneIds.length, 7);
 assert.equal(options.json.defaults.options.tier, '1.5K');
+assert.equal(options.json.costs.seedream['1.5K'], 0.23);
+assert.equal(options.json.providers[0].label, '火山方舟 Seedream');
 for (const group of ['shotSize', 'camera', 'outfit', 'lighting', 'scene', 'style', 'aspect', 'tier']) {
   assert.ok(options.json.groups[group]?.entries?.length > 0, 'missing group ' + group);
 }
@@ -387,6 +389,48 @@ assert.equal(retained.status, 200);
 assert.ok(retained.json.items.some(entry => entry.id === favoriteOld.json.item.id), 'favorited result must survive pruning');
 assert.equal(retained.json.items.length, 61, '59 newest normal results plus the protected favorite');
 console.log('PASS retention protects favorites');
+
+// 14. A long continue-editing chain is capped at MAX_HISTORY + MAX_PROTECTED
+// and dangling baseImageId/parentId references are cleared instead of pointing
+// at deleted records.
+await call('/wedding-studio/clear', { method: 'POST', body: {} });
+const chainIds = [];
+const chainBase = Date.now() - 1_000_000;
+for (let index = 0; index < 85; index += 1) {
+  const id = crypto.randomUUID();
+  const meta = {
+    id,
+    createdAt: chainBase + index,
+    prompt: 'chain prompt',
+    provider: 'seedream',
+    model: 'doubao-seedream-5-5-261028',
+    baseURL: 'https://ark.cn-beijing.volces.com/api/v3',
+    aspect: '3:4',
+    tier: '1.5K',
+    mediaType: 'image/png',
+    options: {},
+    extraPrompt: '',
+    shootId: id,
+    parentId: null,
+    suiteId: null,
+    baseImageId: index === 0 ? null : chainIds[index - 1],
+    favorite: false,
+    elapsedMs: 1000,
+  };
+  chainIds.push(id);
+  await fs.writeFile(path.join(storePath, id + '.json'), JSON.stringify(meta), 'utf8');
+  await fs.writeFile(path.join(storePath, id + '.png'), PNG_BYTES);
+}
+globalThis.fetch = async () => b64Response();
+const chainTail = await call('/wedding-studio/generate', { method: 'POST', body: { provider: 'seedream', refs, options: {} } });
+assert.equal(chainTail.status, 200);
+const chainHistory = await call('/wedding-studio/history');
+assert.equal(chainHistory.json.items.length, 80, '60 newest + at most 20 protected records');
+assert.equal(await fs.stat(path.join(storePath, chainIds[5] + '.json')).then(() => true, () => false), false, 'oldest protected record should be dropped');
+const survivingChainMeta = JSON.parse(await fs.readFile(path.join(storePath, chainIds[6] + '.json'), 'utf8'));
+assert.equal(survivingChainMeta.baseImageId, null, 'dangling baseImageId must be cleared');
+assert.ok(chainHistory.json.items.some(entry => entry.id === chainIds[6]), 'records from the retained protected window stay');
+console.log('PASS continue-editing chain cap');
 
 await fs.rm(testHome, { recursive: true, force: true });
 console.log('ALL HOST TESTS PASSED');

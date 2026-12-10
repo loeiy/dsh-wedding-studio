@@ -28,19 +28,6 @@ window.__ModuleLoader__.load({
     const SETTINGS_KEY = 'wedding-studio.settings.v1';
     const PRESETS_KEY = 'wedding-studio.presets.v1';
 
-    /** Effective UI language for catalog labels. */
-    const languageOf = (ctx) => {
-      try {
-        const active = ctx.locale?.getSnapshot?.()?.active;
-        if (typeof active === 'string' && active.length > 0) return active.startsWith('en') ? 'en' : 'zh';
-      } catch { /* fall through */ }
-      return typeof navigator !== 'undefined' && navigator.language?.startsWith('en') ? 'en' : 'zh';
-    };
-
-    /** One labels object: the catalog labels and the UI copy. */
-    const labelOf = (item, lang) => (item && item.label ? item.label[lang] ?? item.label.zh : '');
-    const textOf = (value, lang) => (value && typeof value === 'object' ? value[lang] ?? value.zh ?? '' : '');
-
     /** A UUID for grouping one shoot; falls back when crypto.randomUUID is absent. */
     function newId() {
       try {
@@ -95,6 +82,16 @@ window.__ModuleLoader__.load({
       }[mediaType] ?? 'png';
     }
 
+    /** History timestamp: time for today, month-day + time otherwise. */
+    function formatTime(timestamp) {
+      if (!timestamp) return '';
+      const date = new Date(timestamp);
+      const now = new Date();
+      const timeText = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+      if (date.toDateString() === now.toDateString()) return timeText;
+      return `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${timeText}`;
+    }
+
     /** The plugin's copy dictionaries. */
     const zh = {
       'tab.title': '婚纱照工作台',
@@ -108,6 +105,8 @@ window.__ModuleLoader__.load({
       'refs.replace': '点击更换',
       'refs.hint': '正面、清晰、光线均匀的照片效果最好；照片会作为参考图发送给所选生图服务。',
       'refs.consent': '我确认使用的是本人或已获得两位当事人授权的照片',
+      'refs.consentNeed': '请先勾选下方授权确认再生成',
+      'refs.reloadHint': '刷新后参考照片不会保留：继续编辑或重拍前请重新上传新郎、新娘两张照片。',
       'refs.notice': 'AI 合成的结果可能与本人存在差异；生图平台也可能因真人参考图拒绝生成。',
       'refs.badType': '请选择 PNG、JPEG 或 WebP 图片',
       'refs.tooLarge': '单张照片不能超过 25 MB',
@@ -115,6 +114,11 @@ window.__ModuleLoader__.load({
       'params.title': '拍摄参数',
       'params.size': '预计尺寸',
       'params.sizeChannel': '由渠道决定',
+      'params.costLine': '参考成本：约 {cost} 元（Seedream {n} 张；兼容渠道按渠道计价，以控制台为准）',
+      'params.costUnknown': '参考成本：单张价格以平台控制台为准',
+      'params.timeLine': '预计耗时：约 {min}–{max} 分钟',
+      'params.timeLineSingle': '预计耗时：约 {min} 分钟',
+      'params.costTitle': '参考成本约 {cost} 元（Seedream {n} 张）',
       'params.presets': '参数预设',
       'params.presetPlaceholder': '预设名称',
       'params.presetSave': '保存当前参数',
@@ -125,6 +129,14 @@ window.__ModuleLoader__.load({
       'params.presetNeedName': '先给预设起个名字',
       'params.presetEmpty': '暂无预设',
       'params.presetPick': '选择预设',
+      'params.presetExport': '导出',
+      'params.presetImport': '导入',
+      'params.presetImportConfirm': '确认导入',
+      'params.presetClose': '关闭',
+      'params.presetExported': '预设已复制到剪贴板，也可手动复制下面的文本',
+      'params.presetImportedCount': '预设已导入 {n} 条',
+      'params.presetImportFail': '导入失败：请粘贴有效的预设 JSON（数组）',
+      'params.presetIOPlaceholder': '在这里粘贴要导入的预设 JSON',
       'extra.label': '补充要求（可选）',
       'extra.placeholder': '例如：下着小雨、手捧向日葵、加一只金毛…',
       'candidates.label': '候选数',
@@ -137,6 +149,8 @@ window.__ModuleLoader__.load({
       'suite.needScene': '套系模式至少选择一个场景',
       'suite.badge': '套系',
       'suite.mode': '套系',
+      'suite.generate': '生成套系',
+      'suite.max': '最多选择 {n} 个场景',
       'base.title': '底图（参考图 3）',
       'base.hint': '在历史结果上点「继续编辑」，这张图会作为参考图 3 发给模型，只按补充要求修改。',
       'base.clear': '取消底图',
@@ -163,6 +177,9 @@ window.__ModuleLoader__.load({
       'result.favoriteFail': '收藏操作失败',
       'result.title': '生成结果',
       'result.empty': '生成的照片会出现在这里。',
+      'result.noFavorites': '还没有收藏的结果。点选结果卡片上的 ☆ 收藏，或用「全部」查看完整历史。',
+      'result.viewAll': '查看全部',
+      'result.closeViewer': '关闭',
       'result.download': '下载',
       'result.copyPrompt': '复制提示词',
       'result.copied': '已复制',
@@ -171,12 +188,14 @@ window.__ModuleLoader__.load({
       'result.clear': '清空记录',
       'result.clearConfirm': '再点一次确认清空',
       'result.clearFail': '清空失败',
-      'result.loadFail': '读取历史记录失败',
       'result.favorite': '收藏',
       'result.unfavorite': '取消收藏',
       'result.filterAll': '全部',
       'result.filterFavorite': '收藏',
-      'result.retake': '重拍',
+      'result.retake': '本组补拍',
+      'result.retakeOne': '重拍这张',
+      'result.view': '查看大图',
+      'result.deleteConfirm': '确认删除',
       'result.edit': '继续编辑',
       'result.version': '第 {n} 版',
       'result.groupMeta': '{provider} · {model}',
@@ -200,143 +219,19 @@ window.__ModuleLoader__.load({
       'settings.expand': '设置',
       'settings.modelHint': '可输入或从下拉建议里选模型 ID。',
       'settings.privacy': 'Key 保存在本机 DSH 凭据库；照片和提示词只发送给你选择的生图服务。',
-      'settings.help': '火山方舟：控制台 → 开通「图片生成」→ 创建 API Key；模型 ID 在控制台模型列表中查看。',
       'settings.useRecommended': '填入推荐配置',
       'firstRun': '首次使用：先在「设置」里填写生图渠道的 API Key，再回来生成。',
       'loading': '正在加载选项…',
-      'loadFailed': '加载工作台选项失败',
       'retry': '重试',
       'cancel': '取消',
       'preview.title': '查看本次提示词',
       'preview.loading': '加载提示词…',
       'preview.fail': '获取提示词失败',
-      'retryGenerate': '重试生成',
       'status.configured': 'Key 已配置',
       'status.missing': '未配置 Key',
       'provider.seedream': '火山方舟 Seedream',
       'provider.compatible': '硅基流动 / OpenAI 兼容',
     };
-    const en = {
-      'tab.title': 'Wedding studio',
-      'guide.title': 'Wedding studio',
-      'guide.description': 'Two real-photo references, shot size, camera, outfit and lighting in one click',
-      'open.button': 'Wedding',
-      'refs.title': 'Reference photos',
-      'refs.groom': 'Groom',
-      'refs.bride': 'Bride',
-      'refs.upload': 'Upload portrait',
-      'refs.replace': 'Click to replace',
-      'refs.hint': 'Front-facing, sharp, evenly lit photos work best; the photos are sent to the chosen image service.',
-      'refs.consent': 'I confirm these are photos of me or that I have permission from both people',
-      'refs.notice': 'AI-composited results may differ from the real people, and the image service may reject real-person references.',
-      'refs.badType': 'Choose a PNG, JPEG or WebP image',
-      'refs.tooLarge': 'A single photo must be under 25 MB',
-      'refs.unreadable': 'This image cannot be read',
-      'params.title': 'Shooting parameters',
-      'params.size': 'Output size',
-      'params.sizeChannel': 'Decided by the channel',
-      'params.presets': 'Parameter presets',
-      'params.presetPlaceholder': 'Preset name',
-      'params.presetSave': 'Save current parameters',
-      'params.presetDelete': 'Delete',
-      'params.presetDeleted': 'Preset deleted: {name}',
-      'params.presetSaved': 'Preset saved',
-      'params.presetApplied': 'Preset applied: {name}',
-      'params.presetNeedName': 'Name the preset first',
-      'params.presetEmpty': 'No presets yet',
-      'params.presetPick': 'Pick a preset',
-      'extra.label': 'Extra notes (optional)',
-      'extra.placeholder': 'e.g. light rain, sunflower bouquet, a golden retriever…',
-      'candidates.label': 'Candidates',
-      'candidates.hint': '{n} takes with the same parameters, billed per image',
-      'compare.label': 'Compare two models',
-      'compare.hint': 'Generate one image per channel with the same parameters, then pick the closest likeness',
-      'compare.needBoth': 'Configure an API key for both channels before comparing',
-      'suite.label': 'Scene suite',
-      'suite.hint': 'Queue several scenes in one run (billed per image, at most {n} scenes)',
-      'suite.needScene': 'Select at least one scene for suite mode',
-      'suite.badge': 'Suite',
-      'suite.mode': 'Suite',
-      'base.title': 'Base image (reference 3)',
-      'base.hint': 'Click "Continue editing" on a result to send it as reference 3; only your extra notes change.',
-      'base.clear': 'Clear base image',
-      'draft': 'Draft 1K',
-      'final': 'Final 2K',
-      'generate': 'Generate wedding photo',
-      'generating': 'Generating…',
-      'progress': 'Image {i}/{n} · {s} s',
-      'progressLabel': 'Generating: {label}',
-      'needRefs': 'Upload both the groom and the bride reference photos first',
-      'error.title': 'Something went wrong',
-      'error.network': 'Network request failed; check that DSH is still running and retry',
-      'error.generic': 'Generation failed',
-      'error.retry': 'Retry',
-      'error.switch': 'Switch channel and retry',
-      'error.goConfigure': 'Open settings',
-      'error.person': 'The reference photos may have been flagged as real people or sensitive content',
-      'error.personFix': 'Use a clearer front-facing photo, or switch to the other channel and retry',
-      'error.canceled': 'Generation canceled',
-      'error.auth': 'The API key is invalid, lacks permission, or image generation is not enabled',
-      'error.rate': 'The service rate-limited this request; try again shortly',
-      'error.timeout': 'Generation timed out; please retry',
-      'error.missingBase': 'The base image no longer exists (deleted or pruned); it has been cleared. Pick another one or generate directly',
-      'result.favoriteFail': 'Failed to update the favorite',
-      'result.title': 'Results',
-      'result.empty': 'Generated photos appear here.',
-      'result.download': 'Download',
-      'result.copyPrompt': 'Copy prompt',
-      'result.copied': 'Copied',
-      'result.copyFailed': 'Copy failed; select the prompt manually',
-      'result.delete': 'Delete',
-      'result.clear': 'Clear history',
-      'result.clearConfirm': 'Click again to clear',
-      'result.clearFail': 'Failed to clear history',
-      'result.loadFail': 'Failed to load history',
-      'result.favorite': 'Favorite',
-      'result.unfavorite': 'Unfavorite',
-      'result.filterAll': 'All',
-      'result.filterFavorite': 'Favorites',
-      'result.retake': 'Retake',
-      'result.edit': 'Continue editing',
-      'result.version': 'Take {n}',
-      'result.groupMeta': '{provider} · {model}',
-      'result.compareMeta': 'Compare · {providers}',
-      'result.count': '{n} photos',
-      'result.suite': 'Suite · {n} photos',
-      'result.fromBase': 'Continued from the previous photo',
-      'result.session': 'Results are stored on this machine and survive reloads; download or clear them anytime.',
-      'settings.title': 'API settings',
-      'settings.provider': 'Provider',
-      'settings.baseURL': 'Base URL',
-      'settings.model': 'Model',
-      'settings.key': 'API Key',
-      'settings.keyPlaceholder': 'Paste your API key',
-      'settings.save': 'Save',
-      'settings.clear': 'Clear',
-      'settings.saved': 'Saved',
-      'settings.configured': 'Key configured',
-      'settings.missing': 'Key missing',
-      'settings.collapse': 'Collapse',
-      'settings.expand': 'Settings',
-      'settings.modelHint': 'Type a model ID or pick one of the suggestions.',
-      'settings.privacy': 'The key is stored in the local DSH credential store; photos and prompts go only to the chosen image service.',
-      'settings.help': 'Volcengine Ark: open the console, enable image generation, create an API key; the model ID is listed in the console.',
-      'settings.useRecommended': 'Use recommended preset',
-      'firstRun': 'First run: add the image service API key under Settings, then generate.',
-      'loading': 'Loading options…',
-      'loadFailed': 'Failed to load the workbench options',
-      'retry': 'Retry',
-      'cancel': 'Cancel',
-      'preview.title': 'View this prompt',
-      'preview.loading': 'Loading prompt…',
-      'preview.fail': 'Failed to load the prompt',
-      'retryGenerate': 'Retry',
-      'status.configured': 'Key configured',
-      'status.missing': 'Key missing',
-      'provider.seedream': 'Volcengine Ark Seedream',
-      'provider.compatible': 'SiliconFlow / OpenAI-compatible',
-    };
-
     /** Two interlocking rings: the guide card glyph and the composer pill. */
     function RingsIcon() {
       return h('svg', { width: 18, height: 18, viewBox: '0 0 36 36', 'aria-hidden': true, className: 'ws-rings' },
@@ -369,7 +264,10 @@ window.__ModuleLoader__.load({
             return key;
           }
         };
-        ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'wedding-studio: dictionaries');
+        // DSH's locale contract requires both baseline dictionaries. The plugin
+        // ships Chinese copy only, so the `en` baseline mirrors the Chinese one
+        // instead of adding an English translation.
+        ctx.effect(() => ctx.locale.register(NS, { zh, en: zh }), 'wedding-studio: dictionaries');
 
         ctx.effect(() => ctx.sidebarRightTabs.register({
           id: TAB_ID,
@@ -411,6 +309,8 @@ window.__ModuleLoader__.load({
           const [presetName, setPresetName] = useState('');
           const [selectedPreset, setSelectedPreset] = useState('');
           const [presetHint, setPresetHint] = useState('');
+          const [presetIOOpen, setPresetIOOpen] = useState(false);
+          const [presetText, setPresetText] = useState('');
           const [busy, setBusy] = useState(null);
           const [tick, setTick] = useState(0);
           const [error, setError] = useState(null);
@@ -420,6 +320,9 @@ window.__ModuleLoader__.load({
           const [clearArmed, setClearArmed] = useState(false);
           const [preview, setPreview] = useState(null);
           const [previewLoading, setPreviewLoading] = useState(false);
+          const [previewOpen, setPreviewOpen] = useState(false);
+          const [viewer, setViewer] = useState(null);
+          const [deleteArmedId, setDeleteArmedId] = useState(null);
           const [copiedId, setCopiedId] = useState(null);
           const timerRef = useRef(null);
           const copyTimerRef = useRef(null);
@@ -430,10 +333,13 @@ window.__ModuleLoader__.load({
           const abortRef = useRef(null);
           const lastPlanRef = useRef(null);
           const autoOpenedRef = useRef(false);
+          const clearTimerRef = useRef(null);
+          const deleteTimerRef = useRef(null);
           const fileInputs = { groom: useRef(null), bride: useRef(null) };
           const paramsRef = useRef(null);
+          const refsRef = useRef(null);
+          const settingsRef = useRef(null);
 
-          const lang = languageOf(ctx);
           const providers = catalog?.providers ?? [];
           const providerInfo = providers.find(item => item.id === settings.provider) ?? providers[0];
           const channel = settings.channels[settings.provider] ?? { baseURL: '', model: '' };
@@ -582,6 +488,8 @@ window.__ModuleLoader__.load({
             if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
             if (hintTimerRef.current !== null) clearTimeout(hintTimerRef.current);
             if (presetTimerRef.current !== null) clearTimeout(presetTimerRef.current);
+            if (clearTimerRef.current !== null) clearTimeout(clearTimerRef.current);
+            if (deleteTimerRef.current !== null) clearTimeout(deleteTimerRef.current);
             if (abortRef.current !== null) abortRef.current.abort();
           }, []);
 
@@ -592,6 +500,39 @@ window.__ModuleLoader__.load({
             setPreview(null);
             setPreviewLoading(false);
           }, [options, extraPrompt, baseImage, settings.provider]);
+
+          /** Bring an inline validation area into view when it raises an error. */
+          useEffect(() => {
+            if (error === null) return;
+            const target = error.area === 'settings'
+              ? settingsRef.current
+              : (error.area === 'refs' || error.area === 'consent')
+                ? refsRef.current
+                : paramsRef.current;
+            try { target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' }); } catch { /* jsdom */ }
+          }, [error]);
+
+          /** The "clear history" confirmation expires instead of staying armed forever. */
+          useEffect(() => {
+            if (!clearArmed) return undefined;
+            if (clearTimerRef.current !== null) clearTimeout(clearTimerRef.current);
+            clearTimerRef.current = window.setTimeout(() => setClearArmed(false), 6000);
+            return () => {
+              if (clearTimerRef.current !== null) clearTimeout(clearTimerRef.current);
+              clearTimerRef.current = null;
+            };
+          }, [clearArmed]);
+
+          /** Per-result delete confirmation expires as well. */
+          useEffect(() => {
+            if (deleteArmedId === null) return undefined;
+            if (deleteTimerRef.current !== null) clearTimeout(deleteTimerRef.current);
+            deleteTimerRef.current = window.setTimeout(() => setDeleteArmedId(null), 4000);
+            return () => {
+              if (deleteTimerRef.current !== null) clearTimeout(deleteTimerRef.current);
+              deleteTimerRef.current = null;
+            };
+          }, [deleteArmedId]);
 
           /** Busy timer ticker for the elapsed counter. */
           useEffect(() => {
@@ -651,7 +592,6 @@ window.__ModuleLoader__.load({
 
           /** Load the composed prompt for the current parameters. */
           const loadPreview = () => {
-            if (previewLoading) return;
             if (previewAbortRef.current !== null) previewAbortRef.current.abort();
             const sequence = ++previewSeqRef.current;
             const controller = new AbortController();
@@ -672,6 +612,12 @@ window.__ModuleLoader__.load({
               });
           };
 
+          /** While the preview is open, keep it in sync with the current parameters. */
+          useEffect(() => {
+            if (previewOpen) loadPreview();
+            // The callback intentionally re-runs only for parameter changes.
+          }, [previewOpen, options, extraPrompt, baseImage, settings.provider]);
+
           /** Toggle one scene in suite mode. */
           const toggleSuiteScene = (sceneId) => {
             setSuiteScenes(current => {
@@ -686,12 +632,12 @@ window.__ModuleLoader__.load({
             const groupInfo = catalog?.groups?.[group];
             const entries = groupInfo?.entries ?? [];
             return h('label', { className: 'ws-field', key: group },
-              h('span', { className: 'ws-field-label' }, textOf(groupInfo?.label, lang)),
+              h('span', { className: 'ws-field-label' }, groupInfo?.label ?? ''),
               h('select', {
                 className: 'ws-input',
                 value: options[group],
                 onChange: event => setOptions(current => ({ ...current, [group]: event.target.value })),
-              }, entries.map(item => h('option', { key: item.id, value: item.id }, labelOf(item, lang)))));
+              }, entries.map(item => h('option', { key: item.id, value: item.id }, item.label))));
           };
 
           const photoCard = (role, label) => {
@@ -720,13 +666,13 @@ window.__ModuleLoader__.load({
           /** Provider label from the catalog or a built-in fallback. */
           const providerLabel = (providerId) => {
             const info = providers.find(item => item.id === providerId);
-            return info ? textOf(info.label, lang) : t('provider.' + providerId);
+            return info ? info.label : t('provider.' + providerId);
           };
 
           /** Option label helper used by group headers and suite chips. */
           const optionLabel = (group, id) => {
             const entryItem = catalog?.groups?.[group]?.entries?.find(item => item.id === id);
-            return entryItem ? labelOf(entryItem, lang) : id;
+            return entryItem ? entryItem.label : id;
           };
 
           /** The estimated output size for the current channel/ratio/tier. */
@@ -765,6 +711,38 @@ window.__ModuleLoader__.load({
             if (presetTimerRef.current !== null) clearTimeout(presetTimerRef.current);
             presetTimerRef.current = window.setTimeout(() => setPresetHint(''), 2500);
           };
+          /** Export the presets as JSON (clipboard when available, textarea as fallback). */
+          const exportPresets = () => {
+            const text = JSON.stringify(presets);
+            setPresetText(text);
+            setPresetIOOpen(true);
+            if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(text).catch(() => undefined);
+            setPresetHint(t('params.presetExported'));
+            if (presetTimerRef.current !== null) clearTimeout(presetTimerRef.current);
+            presetTimerRef.current = window.setTimeout(() => setPresetHint(''), 2500);
+          };
+          /** Import presets from the textarea JSON, merging by name. */
+          const importPresets = () => {
+            try {
+              const parsed = JSON.parse(presetText);
+              if (!Array.isArray(parsed)) throw new Error('not an array');
+              const cleaned = parsed
+                .filter(item => item && typeof item.name === 'string' && item.options && typeof item.options === 'object')
+                .slice(-8);
+              if (cleaned.length === 0) throw new Error('no valid presets');
+              setPresets(current => {
+                const merged = current.filter(existing => !cleaned.some(item => item.name === existing.name));
+                return [...merged, ...cleaned].slice(-8);
+              });
+              setSelectedPreset('');
+              setPresetIOOpen(false);
+              setPresetHint(tr('params.presetImportedCount', { n: cleaned.length }));
+              if (presetTimerRef.current !== null) clearTimeout(presetTimerRef.current);
+              presetTimerRef.current = window.setTimeout(() => setPresetHint(''), 2500);
+            } catch {
+              setError({ message: t('params.presetImportFail'), area: 'params', code: 'ui' });
+            }
+          };
 
           /** Build the ordered request plan for the current form. */
           const buildPlan = (providerOverride, optionOverride) => {
@@ -773,7 +751,7 @@ window.__ModuleLoader__.load({
               return undefined;
             }
             if (!consent) {
-              setError({ message: t('refs.consent'), area: 'consent', code: 'ui' });
+              setError({ message: t('refs.consentNeed'), area: 'consent', code: 'ui' });
               return undefined;
             }
             const baseProvider = providerOverride ?? settings.provider;
@@ -836,7 +814,7 @@ window.__ModuleLoader__.load({
               return;
             }
             if (!consent) {
-              setError({ message: t('refs.consent'), area: 'consent', code: 'ui' });
+              setError({ message: t('refs.consentNeed'), area: 'consent', code: 'ui' });
               return;
             }
             lastPlanRef.current = plan;
@@ -952,8 +930,13 @@ window.__ModuleLoader__.load({
               .catch(err => setHistoryError(t('result.favoriteFail') + '：' + err.message));
           };
 
-          /** Delete one stored result from this machine. */
+          /** Delete one stored result from this machine (two-step confirmation). */
           const removeResult = (item) => {
+            if (deleteArmedId !== item.id) {
+              setDeleteArmedId(item.id);
+              return;
+            }
+            setDeleteArmedId(null);
             request('/clear', { method: 'POST', body: JSON.stringify({ id: item.id }) })
               .then(() => {
                 setResults(current => current.filter(entry => entry.id !== item.id));
@@ -979,11 +962,14 @@ window.__ModuleLoader__.load({
             if (abortRef.current !== null) abortRef.current.abort();
           };
 
-          /** Group history items into shoots (shootId), newest shoot first. */
+          /** Group history items into shoots (shootId), newest shoot first.
+           *
+           * Version numbers are assigned against the full shoot, so filtering to
+           * favorites still shows "第 n 版" for the take's original position.
+           */
           const shoots = useMemo(() => {
-            const visible = filter === 'favorite' ? results.filter(item => item.favorite) : results;
             const groups = new Map();
-            for (const item of visible) {
+            for (const item of results) {
               const key = item.shootId || item.id;
               const group = groups.get(key);
               if (group === undefined) {
@@ -994,9 +980,16 @@ window.__ModuleLoader__.load({
               }
             }
             const list = [...groups.values()];
-            for (const group of list) group.items.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+            for (const group of list) {
+              group.items.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+              group.total = group.items.length;
+              for (const [index, item] of group.items.entries()) item.version = index + 1;
+            }
             list.sort((a, b) => b.newest - a.newest);
-            return list;
+            if (filter !== 'favorite') return list;
+            return list
+              .map(group => ({ ...group, items: group.items.filter(item => item.favorite) }))
+              .filter(group => group.items.length > 0);
           }, [results, filter]);
 
           /** Group header label: provider(s), model, suite/continued badges. */
@@ -1018,7 +1011,10 @@ window.__ModuleLoader__.load({
 
           /** One result card. */
           const resultCard = (group, item, index) => {
-            const version = group.items.length > 1 ? h('span', { className: 'ws-badge' }, tr('result.version', { n: index + 1 })) : null;
+            const total = group.total ?? group.items.length;
+            const version = total > 1
+              ? h('span', { className: 'ws-badge' }, tr('result.version', { n: item.version ?? index + 1 }))
+              : null;
             const suiteBadge = item.suiteId ? h('span', { className: 'ws-badge ws-badge-suite' }, t('suite.badge') + ' · ' + optionLabel('scene', item.options?.scene)) : null;
             const providerBadge = [...new Set(group.items.map(entry => entry.provider))].length > 1
               ? h('span', { className: 'ws-badge' }, providerLabel(item.provider))
@@ -1032,6 +1028,7 @@ window.__ModuleLoader__.load({
               type: 'button',
               className: 'ws-icon-button' + (item.favorite ? ' ws-icon-active' : ''),
               title: item.favorite ? t('result.unfavorite') : t('result.favorite'),
+              'aria-label': item.favorite ? t('result.unfavorite') : t('result.favorite'),
               'aria-pressed': item.favorite,
               onClick: () => toggleFavorite(item),
             }, item.favorite ? '★' : '☆');
@@ -1046,12 +1043,29 @@ window.__ModuleLoader__.load({
               onClick: () => copyPrompt(item),
             }, copiedId === item.id ? t('result.copied') : t('result.copyPrompt'));
             const tools = h('div', { className: 'ws-row-actions ws-shot-actions' }, favoriteButton, downloadLink, copyButton);
+            const deleting = deleteArmedId === item.id;
             const actions = h('div', { className: 'ws-row-actions ws-shot-actions' },
               h('button', { type: 'button', className: 'ws-ghost ws-small', onClick: () => continueEditing(item) }, t('result.edit')),
-              h('button', { type: 'button', className: 'ws-ghost ws-small', onClick: () => retake(item) }, t('result.retake')),
-              h('button', { type: 'button', className: 'ws-ghost ws-small', onClick: () => removeResult(item) }, t('result.delete')));
+              h('button', { type: 'button', className: 'ws-ghost ws-small', disabled: busy !== null, onClick: () => retake(item) }, t('result.retakeOne')),
+              h('button', {
+                type: 'button',
+                className: 'ws-ghost ws-small' + (deleting ? ' ws-ghost-danger' : ''),
+                onClick: () => removeResult(item),
+              }, deleting ? t('result.deleteConfirm') : t('result.delete')));
+            const preview = h('button', {
+              type: 'button',
+              className: 'ws-shot-open',
+              title: t('result.view'),
+              'aria-label': t('result.view'),
+              onClick: () => setViewer(item),
+            }, h('img', {
+              className: 'ws-shot-image',
+              src: item.url,
+              alt: `${t('result.title')} · ${optionLabel('scene', item.options?.scene)} · ${tr('result.version', { n: item.version ?? index + 1 })}`,
+              loading: 'lazy',
+            }));
             return h('div', { className: 'ws-shot-item', key: item.id },
-              h('img', { className: 'ws-shot-image', src: item.url, alt: t('result.title'), loading: 'lazy' }),
+              preview,
               meta,
               tools,
               actions);
@@ -1060,11 +1074,11 @@ window.__ModuleLoader__.load({
           /** One shoot group. */
           const shootCard = (group) => {
             const first = group.items[0];
+            const total = group.total ?? group.items.length;
             const aspect = first.options?.aspect ?? first.aspect;
             const tier = first.options?.tier ?? first.tier;
             const size = first.provider === 'seedream' ? catalog?.sizes?.seedream?.[aspect]?.[tier] : undefined;
-            const time = first.createdAt ? new Date(first.createdAt).toLocaleTimeString() : '';
-            const multiline = group.items.length > 1;
+            const time = formatTime(first.createdAt);
             return h('section', { className: 'ws-shot', key: group.id },
               h('div', { className: 'ws-shot-head' },
                 h('div', { className: 'ws-shot-titles' },
@@ -1072,8 +1086,8 @@ window.__ModuleLoader__.load({
                   h('div', { className: 'ws-muted ws-shot-sub' }, [time, aspect, tier, size].filter(Boolean).join(' · '))),
                 h('div', { className: 'ws-row-actions' },
                   first.suiteId
-                    ? h('span', { className: 'ws-badge ws-badge-suite' }, tr('result.suite', { n: group.items.length }))
-                    : h('span', { className: 'ws-badge' }, tr('result.count', { n: group.items.length })),
+                    ? h('span', { className: 'ws-badge ws-badge-suite' }, tr('result.suite', { n: total }))
+                    : h('span', { className: 'ws-badge' }, tr('result.count', { n: total })),
                   h('button', {
                     type: 'button',
                     className: 'ws-ghost ws-small',
@@ -1098,6 +1112,18 @@ window.__ModuleLoader__.load({
           }
 
           const elapsedSeconds = busy === null ? 0 : Math.max(0, Math.floor((Date.now() - busy.startedAt) / 1000));
+          const plannedImages = suiteMode ? suiteScenes.length : compareMode ? 2 : candidateCount;
+          const seedreamImages = compareMode ? 1 : (settings.provider === 'seedream' ? plannedImages : 0);
+          const unitCost = catalog?.costs?.seedream?.[options.tier];
+          const costEstimate = seedreamImages > 0 && typeof unitCost === 'number' ? unitCost * seedreamImages : null;
+          const etaMin = Math.max(1, Math.ceil(plannedImages * 20 / 60));
+          const etaMax = Math.max(1, Math.ceil(plannedImages * 60 / 60));
+          /** Tooltip cost for the one-click 1K/2K draft/final buttons. */
+          const quickCostTitle = (tier) => {
+            const unit = catalog?.costs?.seedream?.[tier];
+            if (typeof unit !== 'number') return undefined;
+            return tr('params.costTitle', { cost: (unit * candidateCount).toFixed(2), n: candidateCount });
+          };
           const errorArea = error?.area ?? 'general';
           const isPersonError = error?.code === 'person';
           const failedProvider = error?.failedProvider;
@@ -1150,7 +1176,7 @@ window.__ModuleLoader__.load({
               : null,
 
             settingsOpen
-              ? h('section', { className: 'ws-section', id: 'ws-settings' },
+              ? h('section', { className: 'ws-section', id: 'ws-settings', ref: settingsRef },
                 h('div', { className: 'ws-section-title' }, t('settings.title')),
                 h('label', { className: 'ws-field' },
                   h('span', { className: 'ws-field-label' }, t('settings.provider')),
@@ -1158,7 +1184,7 @@ window.__ModuleLoader__.load({
                     className: 'ws-input',
                     value: settings.provider,
                     onChange: event => setSettings(current => ({ ...current, provider: event.target.value === 'compatible' ? 'compatible' : 'seedream' })),
-                  }, providers.map(item => h('option', { key: item.id, value: item.id }, textOf(item.label, lang))))),
+                  }, providers.map(item => h('option', { key: item.id, value: item.id }, item.label)))),
                 h('label', { className: 'ws-field' },
                   h('span', { className: 'ws-field-label' }, t('settings.baseURL')),
                   h('input', {
@@ -1221,12 +1247,12 @@ window.__ModuleLoader__.load({
                 errorArea === 'settings' && error !== null
                   ? h('p', { className: 'ws-inline-error', role: 'alert' }, error.message)
                   : null,
-                providerInfo?.hint ? h('p', { className: 'ws-help' }, textOf(providerInfo.hint, lang)) : null,
+                providerInfo?.hint ? h('p', { className: 'ws-help' }, providerInfo.hint) : null,
                 providerInfo?.docURL ? h('p', { className: 'ws-help' }, h('a', { href: providerInfo.docURL, target: '_blank', rel: 'noreferrer' }, providerInfo.docURL)) : null,
                 h('p', { className: 'ws-help' }, t('settings.privacy')))
               : null,
 
-            h('section', { className: 'ws-section' },
+            h('section', { className: 'ws-section', ref: refsRef },
               h('div', { className: 'ws-section-title' }, t('refs.title')),
               h('div', { className: 'ws-photos' }, photoCard('groom', t('refs.groom')), photoCard('bride', t('refs.bride'))),
               h('p', { className: 'ws-help' }, t('refs.hint')),
@@ -1235,6 +1261,9 @@ window.__ModuleLoader__.load({
                 h('input', { type: 'checkbox', checked: consent, onChange: event => setConsent(event.target.checked) }),
                 h('span', null, t('refs.consent'))),
               errorArea === 'consent' && error !== null ? h('p', { className: 'ws-inline-error', role: 'alert' }, error.message) : null,
+              results.length > 0 && (photos.groom === null || photos.bride === null)
+                ? h('p', { className: 'ws-help ws-inline-warn' }, t('refs.reloadHint'))
+                : null,
               h('p', { className: 'ws-help' }, t('refs.notice'))),
 
             h('section', { className: 'ws-section', ref: paramsRef },
@@ -1292,11 +1321,28 @@ window.__ModuleLoader__.load({
                     },
                   }, t('params.presetDelete'))
                   : null,
+                h('button', { type: 'button', className: 'ws-ghost ws-small', onClick: exportPresets }, t('params.presetExport')),
+                presetIOOpen
+                  ? null
+                  : h('button', { type: 'button', className: 'ws-ghost ws-small', onClick: () => setPresetIOOpen(true) }, t('params.presetImport')),
                 presetHint.length > 0 ? h('span', { className: 'ws-saved', role: 'status', 'aria-live': 'polite' }, presetHint) : null),
+              presetIOOpen
+                ? h('div', { className: 'ws-preset-io' },
+                  h('textarea', {
+                    className: 'ws-input ws-textarea ws-preset-io-text',
+                    rows: 3,
+                    value: presetText,
+                    placeholder: t('params.presetIOPlaceholder'),
+                    onChange: event => setPresetText(event.target.value),
+                  }),
+                  h('div', { className: 'ws-row-actions' },
+                    h('button', { type: 'button', className: 'ws-primary ws-small', onClick: importPresets }, t('params.presetImportConfirm')),
+                    h('button', { type: 'button', className: 'ws-ghost ws-small', onClick: () => setPresetIOOpen(false) }, t('params.presetClose'))))
+                : null,
               errorArea === 'params' && error !== null ? h('p', { className: 'ws-inline-error', role: 'alert' }, error.message) : null,
               h('details', {
                 className: 'ws-preview',
-                onToggle: event => { if (event.currentTarget.open) loadPreview(); },
+                onToggle: event => setPreviewOpen(event.currentTarget.open),
               },
               h('summary', null, t('preview.title')),
               previewLoading
@@ -1345,12 +1391,20 @@ window.__ModuleLoader__.load({
                     key: item.id,
                     className: 'ws-chip' + (suiteScenes.includes(item.id) ? ' ws-chip-active' : ''),
                     'aria-pressed': suiteScenes.includes(item.id),
+                    disabled: !suiteScenes.includes(item.id) && suiteScenes.length >= limits.suiteScenes,
+                    title: !suiteScenes.includes(item.id) && suiteScenes.length >= limits.suiteScenes ? tr('suite.max', { n: limits.suiteScenes }) : undefined,
                     onClick: () => toggleSuiteScene(item.id),
-                  }, labelOf(item, lang)))))
+                  }, item.label))))
                 : null,
               compareMode
                 ? h('p', { className: 'ws-help' }, t('compare.hint'))
-                : h('p', { className: 'ws-help' }, tr('candidates.hint', { n: candidateCount }))),
+                : h('p', { className: 'ws-help' }, tr('candidates.hint', { n: candidateCount })),
+              h('p', { className: 'ws-help' }, costEstimate === null
+                ? t('params.costUnknown')
+                : tr('params.costLine', { cost: costEstimate.toFixed(2), n: seedreamImages })),
+              h('p', { className: 'ws-help' }, etaMin === etaMax
+                ? tr('params.timeLineSingle', { min: etaMin })
+                : tr('params.timeLine', { min: etaMin, max: etaMax }))),
 
             h('div', { className: 'ws-generate-row' },
               h('button', {
@@ -1358,17 +1412,19 @@ window.__ModuleLoader__.load({
                 className: 'ws-primary',
                 disabled: busy !== null,
                 onClick: () => generate(),
-              }, busy !== null ? t('generating') : (suiteMode ? t('suite.mode') : t('generate'))),
+              }, busy !== null ? t('generating') : (suiteMode ? t('suite.generate') : t('generate'))),
               h('button', {
                 type: 'button',
                 className: 'ws-ghost ws-small',
                 disabled: busy !== null || suiteMode || compareMode,
+                title: quickCostTitle('1K'),
                 onClick: () => quickGenerate('1K'),
               }, t('draft')),
               h('button', {
                 type: 'button',
                 className: 'ws-ghost ws-small',
                 disabled: busy !== null || suiteMode || compareMode,
+                title: quickCostTitle('2K'),
                 onClick: () => quickGenerate('2K'),
               }, t('final')),
               busy !== null
@@ -1378,15 +1434,19 @@ window.__ModuleLoader__.load({
               ? h('div', { className: 'ws-progress', role: 'status', 'aria-live': 'polite' },
                 h('span', { className: 'ws-progress-dot', 'aria-hidden': true }),
                 tr('progress', { i: Math.min(busy.index + 1, busy.total), n: busy.total, s: elapsedSeconds }),
-                h('span', { className: 'ws-muted' }, tr('progressLabel', { label: busy.label })))
+                h('span', { className: 'ws-muted' }, busy.total > 1 && busy.label.length > 0 && busy.label !== t('generate') ? tr('progressLabel', { label: busy.label }) : null))
               : null,
 
-            error !== null && errorArea === 'general'
+            error !== null && error.code === 'canceled'
+              ? h('p', { className: 'ws-help', role: 'status', 'aria-live': 'polite' }, error.message)
+              : null,
+            error !== null && error.code !== 'canceled'
               ? h('div', { className: 'ws-error', role: 'alert' },
                 h('strong', null, error.code === 'ui' || error.code === 'missing_base' || error.code === undefined ? t('error.title') : errorCodeTitle(error.code)),
-                h('p', null, error.message))
+                h('p', null, error.message),
+                error.suggestion ? h('p', { className: 'ws-help' }, error.suggestion) : null)
               : null,
-            isPersonError && errorArea === 'general'
+            isPersonError
               ? h('p', { className: 'ws-help' }, t('error.personFix'))
               : null,
             errorActions.length > 0
@@ -1412,10 +1472,30 @@ window.__ModuleLoader__.load({
                       clearArmed ? t('result.clearConfirm') : t('result.clear'))
                     : null)),
               historyError.length > 0 ? h('p', { className: 'ws-inline-error', role: 'alert' }, historyError) : null,
-              results.length === 0 || shoots.length === 0
+              results.length === 0
                 ? h('p', { className: 'ws-help' }, t('result.empty'))
-                : shoots.map(group => shootCard(group)),
-              results.length > 0 ? h('p', { className: 'ws-help' }, t('result.session')) : null));
+                : filter === 'favorite' && shoots.length === 0
+                  ? h('div', { className: 'ws-empty-favorites' },
+                    h('p', { className: 'ws-help' }, t('result.noFavorites')),
+                    h('button', { type: 'button', className: 'ws-ghost ws-small', onClick: () => setFilter('all') }, t('result.viewAll')))
+                  : shoots.map(group => shootCard(group)),
+              results.length > 0 ? h('p', { className: 'ws-help' }, t('result.session')) : null),
+            viewer !== null
+              ? h('div', { className: 'ws-viewer', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('result.title'), onClick: () => setViewer(null) },
+                h('img', { className: 'ws-viewer-image', src: viewer.url, alt: t('result.title') }),
+                h('div', { className: 'ws-viewer-actions' },
+                  h('a', {
+                    className: 'ws-primary ws-small',
+                    href: viewer.url,
+                    download: 'wedding-' + String(viewer.id) + '.' + extensionOf(viewer.mediaType),
+                    onClick: event => event.stopPropagation(),
+                  }, t('result.download')),
+                  h('button', {
+                    type: 'button',
+                    className: 'ws-ghost ws-small',
+                    onClick: event => { event.stopPropagation(); setViewer(null); },
+                  }, t('result.closeViewer'))))
+              : null);
         }
 
         ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
@@ -1582,6 +1662,8 @@ const WS_STYLE = `
 .ws-preset-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ws-preset-select { width: auto; min-width: 96px; }
 .ws-preset-name { width: 120px; }
+.ws-preset-io { display: flex; flex-direction: column; gap: 6px; }
+.ws-preset-io-text { min-height: 64px; font-family: monospace; font-size: var(--dsw-font-xxs-12-font-size, 12px); }
 .ws-toggle-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .ws-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: var(--dsw-font-xs-13-font-size, 13px); color: var(--dsw-alias-label-secondary); cursor: pointer; }
 .ws-inline-field { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
@@ -1607,6 +1689,24 @@ const WS_STYLE = `
 .ws-shot-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
 .ws-shot-item { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 8px; border: 1px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md, 8px); background: var(--dsw-alias-bg-layer-1); }
 .ws-shot-image { width: 100%; border-radius: var(--dsw-radius-sm, 6px); display: block; background: var(--dsw-alias-bg-layer-1); }
+.ws-shot-open { padding: 0; border: none; background: transparent; cursor: zoom-in; display: block; width: 100%; }
+.ws-viewer {
+  position: fixed; inset: 0; z-index: 40;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  padding: 16px; background: rgba(0, 0, 0, 0.72);
+}
+.ws-viewer-image {
+  max-width: 100%; max-height: calc(100% - 56px); object-fit: contain;
+  border-radius: var(--dsw-radius-md, 8px); background: var(--dsw-alias-bg-layer-1);
+}
+.ws-viewer-actions { display: flex; align-items: center; gap: 8px; }
+.ws-ghost-danger { color: var(--dsw-alias-state-error-primary); border-color: var(--dsw-alias-state-error-secondary); }
+.ws-inline-warn { color: var(--dsw-alias-state-warn-primary); }
+.ws-empty-favorites { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ws-root button:focus-visible, .ws-root a:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
 .ws-shot-item-meta { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: var(--dsw-font-xxs-12-font-size, 12px); justify-content: space-between; }
 .ws-shot-actions { justify-content: flex-end; gap: 4px; }
 .ws-icon-button {

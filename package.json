@@ -1,9 +1,9 @@
 {
   "name": "dsh-wedding-studio",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "type": "module",
-  "description": "A DSH right-sidebar wedding-photo workbench: two real-photo references plus shot size, camera, outfit, lighting and prompt, generated through a domestic image model (Volcengine Ark Seedream or an OpenAI-compatible channel). v0.3.1 adds 1-4 candidates, dual-provider comparison, scene suites, continue-editing with a base image, retakes, favorites and parameter presets, with pinned DNS result downloads and serialized local storage.",
+  "description": "DSH 右侧栏的 AI 婚纱照工作台：双人真人参考图 + 景别/机位/穿搭/光影/场景/画幅参数，通过国内生图模型（火山方舟 Seedream 或 OpenAI 兼容渠道）出图；支持 1-4 张候选、双模型对比、套系批量、继续编辑、重拍、收藏与参数预设。",
   "license": "MIT",
   "author": "looeiy",
   "keywords": [
@@ -39,7 +39,6 @@
     "locale/*.json",
     "icon.svg",
     "README.md",
-    "README.en.md",
     "CHANGELOG.md",
     "docs"
   ],

@@ -1,6 +1,0 @@
-{
-  "meta": {
-    "title": "Wedding studio",
-    "description": "A right-sidebar workbench for AI wedding photos: upload one portrait each of the bride and the groom, pick shot size, camera angle, outfit, lighting, scene and aspect, then generate through a domestic image model. Volcengine Ark Seedream 5.5 is the default channel; an OpenAI-compatible channel (for example SiliconFlow with Qwen-Image-Edit) is also supported. Generate 1-4 candidates with the same parameters, compare Seedream against the compatible channel, queue a scene suite of up to four scenes, continue editing from a stored result used as a base image, retake into the same shoot, favorite and filter results, store parameter presets in the browser, and use the quick 1K draft / 2K final actions. Open it from the right Sidebar guide card \"Wedding studio\" or the \"Wedding\" pill under the composer. Preview the prompt before generating; results are stored locally and can be downloaded, deleted or cleared. The API key is saved in the local DSH credential store; your photos and prompt are sent only to the image service you configure. You must confirm the photos are yours or authorized; the service may reject real-person references, and AI-composited results may differ from the real people."
-  }
-}

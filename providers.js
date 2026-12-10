@@ -31,9 +31,6 @@ export const DEFAULT_SEEDREAM_BASE_URL = 'https://ark.cn-beijing.volces.com/api/
  */
 export const DEFAULT_SEEDREAM_MODEL = 'doubao-seedream-5-5-261028';
 
-/** Default compatible-channel base URL is empty: the user supplies it. */
-export const DEFAULT_COMPATIBLE_BASE_URL = '';
-
 /** Default compatible model (SiliconFlow's multi-reference edit model). */
 export const DEFAULT_COMPATIBLE_MODEL = 'Qwen/Qwen-Image-Edit-2509';
 
@@ -73,8 +70,7 @@ export function pixelsFor(providerId, aspect, tier) {
 export const PROVIDERS = {
   seedream: {
     id: 'seedream',
-    zh: '火山方舟 Seedream',
-    en: 'Volcengine Ark Seedream',
+    label: '火山方舟 Seedream',
     credentialRef: 'WEDDING_STUDIO_SEEDREAM_API_KEY',
     defaultBaseURL: DEFAULT_SEEDREAM_BASE_URL,
     defaultModel: DEFAULT_SEEDREAM_MODEL,
@@ -91,15 +87,11 @@ export const PROVIDERS = {
       aspects: Object.keys(SEEDREAM_SIZE_TABLE),
       showsPixels: true,
     },
-    hint: {
-      zh: '在火山方舟控制台开通「图片生成」并创建 API Key；模型默认 doubao-seedream-5-5-261028，可在上面替换。',
-      en: 'Enable image generation in the Volcengine Ark console and create an API key. The default model is doubao-seedream-5-5-261028 and can be replaced above.',
-    },
+    hint: '在火山方舟控制台开通「图片生成」并创建 API Key；模型默认 doubao-seedream-5-5-261028，可在上面替换。',
   },
   compatible: {
     id: 'compatible',
-    zh: '硅基流动 / OpenAI 兼容渠道',
-    en: 'SiliconFlow / OpenAI-compatible',
+    label: '硅基流动 / OpenAI 兼容渠道',
     credentialRef: 'WEDDING_STUDIO_COMPATIBLE_API_KEY',
     defaultBaseURL: 'https://api.siliconflow.cn/v1',
     defaultModel: DEFAULT_COMPATIBLE_MODEL,
@@ -116,10 +108,17 @@ export const PROVIDERS = {
       aspects: ['1:1', '4:3', '3:4', '16:9', '9:16', '3:2', '2:3'],
       showsPixels: false,
     },
-    hint: {
-      zh: '接口地址默认 https://api.siliconflow.cn/v1，模型建议 Qwen/Qwen-Image-Edit-2509（最多三张参考图），Key 用硅基流动的 API Key。',
-      en: 'Base URL defaults to https://api.siliconflow.cn/v1; use Qwen/Qwen-Image-Edit-2509 (up to three references) and your SiliconFlow API key.',
-    },
+    hint: '接口地址默认 https://api.siliconflow.cn/v1，模型建议 Qwen/Qwen-Image-Edit-2509（最多三张参考图），Key 用硅基流动的 API Key。',
+  },
+};
+
+/** Reference cost per generated image (CNY, approx; console price wins). */
+export const COST_HINTS = {
+  note: '参考价含 2 张输入参考图，实际以各平台控制台为准',
+  seedream: {
+    '1K': 0.13,
+    '1.5K': 0.23,
+    '2K': 0.33,
   },
 };
 
@@ -130,9 +129,9 @@ export function resolveProvider(id) {
 
 /** Provider list for the panel. */
 export function providerCatalog() {
-  return Object.values(PROVIDERS).map(({ id, zh, en, defaultBaseURL, defaultModel, docURL, hint, modelOptions, capabilities }) => ({
+  return Object.values(PROVIDERS).map(({ id, label, defaultBaseURL, defaultModel, docURL, hint, modelOptions, capabilities }) => ({
     id,
-    label: { zh, en },
+    label,
     defaultBaseURL,
     defaultModel,
     docURL,
